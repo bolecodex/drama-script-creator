@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drama-cli"
+version = "0.1.0"
+description = "中文剧本创作 CLI：通过 NovelAdaptProxy 编排小说上传、改编、查询、下载与剧本精修。"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+  "typer>=0.12.0",
+  "rich>=13.0.0",
+  "volcengine-python-sdk>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+drama = "drama_cli.main:app"
+
+[tool.setuptools.packages.find]
+include = ["drama_cli*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
