@@ -1,5 +1,7 @@
 # drama-script-creator
 
+小白用户请先看：[QUICKSTART.md](QUICKSTART.md)
+
 中文剧本创作 CLI 与 ArkClaw/Codex Skill。它通过 NovelAdaptProxy 完成小说上传、改编任务启动、进度查询、日志查看、剧本下载，并支持人物卡/场景卡/剧情卡整理、本地质检和远端精修。
 
 ## ArkClaw 一键安装
