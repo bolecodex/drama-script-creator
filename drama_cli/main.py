@@ -25,6 +25,7 @@ from .api import (
     read_env,
     sdk_available,
 )
+from .cards import CARD_ENDPOINTS, load_cards_context, normalize_cards, render_cards_markdown
 from .quality import (
     audit_scripts,
     build_polish_prompt,
@@ -73,12 +74,14 @@ novel_app = typer.Typer(help="小说文件上传相关命令。", no_args_is_hel
 adapt_app = typer.Typer(help="改编任务启动相关命令。", no_args_is_help=True)
 job_app = typer.Typer(help="任务状态、日志与产物查询。", no_args_is_help=True)
 scripts_app = typer.Typer(help="剧本产物下载与整理。", no_args_is_help=True)
+cards_app = typer.Typer(help="人物卡、场景卡与剧情卡。", no_args_is_help=True)
 
 app.add_typer(config_app, name="config")
 app.add_typer(novel_app, name="novel")
 app.add_typer(adapt_app, name="adapt")
 app.add_typer(job_app, name="job")
 app.add_typer(scripts_app, name="scripts")
+app.add_typer(cards_app, name="cards")
 
 TERMINAL_STATUSES = {
     "success",
@@ -94,6 +97,7 @@ TERMINAL_STATUSES = {
 }
 SUCCESS_STATUSES = {"success", "succeeded", "completed", "complete", "done", "finished"}
 DOWNLOAD_REL_KEYS = {"rel", "path", "file_path", "relative_path"}
+NOVEL_LABEL_RE = re.compile(r"^【[^】]*小说[^】]*】\s*")
 
 
 def build_client() -> NovelAdaptProxyClient:
@@ -107,6 +111,36 @@ def fail(message: str) -> None:
 
 def print_json(data: Any) -> None:
     console.print_json(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def normalize_work_title(value: str) -> str:
+    title = re.sub(r"\.[^.]+$", "", Path(value).name).strip()
+    title = NOVEL_LABEL_RE.sub("", title).strip()
+    title = re.sub(r"[_-]?input(?:_episodes_all)?$", "", title, flags=re.I).strip()
+    title = re.sub(r"[_-]?剧本$", "", title).strip()
+    title = re.sub(r"[_-]?精修剧本$", "", title).strip()
+    return title or "未命名作品"
+
+
+def script_output_dir_for_novel(txt_file: Path) -> Path:
+    return Path("drama") / f"{normalize_work_title(txt_file.name)}_剧本"
+
+
+def infer_work_title(target: Path) -> str:
+    if target.is_file():
+        parent = target.parent
+        if parent.name not in ("", "."):
+            return normalize_work_title(parent.name)
+        return normalize_work_title(target.name)
+    return normalize_work_title(target.name)
+
+
+def script_bundle_path(out_dir: Path, title: str) -> Path:
+    return out_dir / f"{title}_剧本.txt"
+
+
+def polished_bundle_path(out_dir: Path, title: str) -> Path:
+    return out_dir / f"{title}_精修剧本.txt"
 
 
 def ensure_success(response: Any) -> Any:
@@ -240,10 +274,26 @@ def write_text_artifact(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def write_script_bundle(paths: List[Path], bundle_path: Path) -> Optional[Path]:
+    text_parts: List[str] = []
+    for path in sorted(paths):
+        if not path.is_file() or path.suffix.lower() != ".txt":
+            continue
+        text = path.read_text(encoding="utf-8").strip()
+        if not text:
+            continue
+        text_parts.append(text)
+    if not text_parts:
+        return None
+    write_text_artifact(bundle_path, "\n\n---\n\n".join(text_parts).strip() + "\n")
+    return bundle_path
+
+
 def pull_scripts_to_dir(
     client: NovelAdaptProxyClient,
     job_id: str,
     out_dir: Path,
+    title: Optional[str] = None,
 ) -> List[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     scripts_response = call_proxy(client, "get_scripts", {"job_id": job_id})
@@ -267,7 +317,40 @@ def pull_scripts_to_dir(
         target = write_downloaded_file(out_dir, rel, response)
         written.append(target)
         console.print(f"[green]已下载[/green] {target}")
+    if title:
+        bundle = write_script_bundle(written, script_bundle_path(out_dir, title))
+        if bundle:
+            console.print(f"[green]已生成剧本总稿：[/green] {bundle}")
     return written
+
+
+def pull_cards_to_dir(
+    client: NovelAdaptProxyClient,
+    job_id: str,
+    out_dir: Path,
+) -> Dict[str, Any]:
+    cards_dir = out_dir / "cards"
+    raw_dir = cards_dir / "raw"
+    raw: Dict[str, Any] = {}
+    raw_files: List[str] = []
+    missing: List[str] = []
+
+    for name, path_type in CARD_ENDPOINTS.items():
+        try:
+            response = client.call(path_type, {"job_id": job_id})
+        except DramaApiError as exc:
+            response = {"ok": False, "error": str(exc)}
+        raw[name] = response
+        raw_path = raw_dir / f"{name}.json"
+        write_json_artifact(raw_path, response)
+        raw_files.append(str(raw_path.relative_to(cards_dir)))
+        if isinstance(response, dict) and response.get("ok") is False:
+            missing.append(name)
+
+    cards = normalize_cards(job_id, raw, raw_files)
+    write_json_artifact(cards_dir / "cards.json", cards)
+    write_text_artifact(cards_dir / "cards.md", render_cards_markdown(cards, missing))
+    return cards
 
 
 @config_app.command("check")
@@ -415,8 +498,27 @@ def scripts_pull(
 ) -> None:
     """下载剧本相关产物到本地目录。"""
     out_dir = out or Path("drama") / job_id
-    written = pull_scripts_to_dir(build_client(), job_id, out_dir)
+    written = pull_scripts_to_dir(build_client(), job_id, out_dir, infer_work_title(out_dir))
     console.print(f"[green]完成：[/green] 输出目录 {out_dir}，下载 {len(written)} 个文件。")
+
+
+@cards_app.command("pull")
+def cards_pull(
+    job_id: str = typer.Argument(..., help="任务 ID。", metavar="任务ID"),
+    out: Optional[Path] = typer.Option(None, "--out", help="输出目录；默认 drama/<job_id>。", metavar="目录"),
+) -> None:
+    """拉取并整理人物卡、场景卡与剧情卡。"""
+    out_dir = out or Path("drama") / job_id
+    cards = pull_cards_to_dir(build_client(), job_id, out_dir)
+    cards_dir = out_dir / "cards"
+    console.print(f"[green]完成：[/green] 卡片目录 {cards_dir}")
+    console.print(
+        "人物卡 {characters} 张，场景卡 {scenes} 张，剧情卡 {plot} 张。".format(
+            characters=len(cards.get("characters") or []),
+            scenes=len(cards.get("scenes") or []),
+            plot=len(cards.get("plot") or []),
+        )
+    )
 
 
 @scripts_app.command("audit")
@@ -464,9 +566,11 @@ def scripts_polish(
 
     client = None if dry_run else build_client()
     written = 0
+    cards_context = load_cards_context(out_root)
+    optimized_paths: List[Path] = []
     for audit in audits:
         source_text = audit.path.read_text(encoding="utf-8")
-        prompt = build_polish_prompt(source_text, report_text, audit.path.name)
+        prompt = build_polish_prompt(source_text, report_text, audit.path.name, cards_context)
         prompt_path = chat_dir / f"{audit.path.stem}_prompt.md"
         write_text_artifact(prompt_path, prompt)
 
@@ -486,8 +590,15 @@ def scripts_polish(
 
         target_path = optimized_dir / audit.path.name
         write_text_artifact(target_path, clean_script_text(polished))
+        optimized_paths.append(target_path)
         written += 1
         console.print(f"[green]已写入优化稿：[/green] {target_path}")
+
+    if optimized_paths:
+        title = infer_work_title(out_root)
+        bundle = write_script_bundle(optimized_paths, polished_bundle_path(out_root, title))
+        if bundle:
+            console.print(f"[green]已生成精修剧本总稿：[/green] {bundle}")
 
     console.print(
         f"[green]完成：[/green] 输出目录 {out_root}，报告 1 份，"
@@ -522,7 +633,8 @@ def run_pipeline(
         fail("--end-ep 不能小于 --start-ep")
 
     client = build_client()
-    output_dir = out or Path("drama") / re.sub(r"\.[^.]+$", "", txt_file.name)
+    title = normalize_work_title(txt_file.name)
+    output_dir = out or script_output_dir_for_novel(txt_file)
 
     console.print("[bold]步骤 1/4：上传小说[/bold]")
     raw = txt_file.read_bytes()
@@ -561,5 +673,5 @@ def run_pipeline(
         fail(f"任务未成功结束，当前状态：{status_value(final_status) or final_status}")
 
     console.print("[bold]步骤 4/4：下载剧本产物[/bold]")
-    written = pull_scripts_to_dir(client, job_id, output_dir)
+    written = pull_scripts_to_dir(client, job_id, output_dir, title)
     console.print(f"[green]完成：[/green] 输出目录 {output_dir}，下载 {len(written)} 个文件。")

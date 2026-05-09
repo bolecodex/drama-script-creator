@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Sequence
+from typing import Any, List, Optional, Sequence
 
 
 LONG_DIALOGUE_WARN = 45
@@ -13,7 +13,7 @@ LONG_ACTION_LINE = 90
 
 EPISODE_TITLE_RE = re.compile(r"^\*\*第(\d+)集[:：](.+?)\*\*\s*$")
 SCENE_RE = re.compile(r"^\*\*场号\*\*\s*[:：]\s*(.+?)\s*$")
-DIALOGUE_RE = re.compile(r"^([^：:\n]{1,18})[:：]\s*(.+)$")
+DIALOGUE_RE = re.compile(r"^([^：:\n（(]{1,18})(?:[（(]([^）)]{1,30})[）)])?[:：]\s*(.+)$")
 ACTION_PREFIXES = ("▲", "【", "（", "(", "[", "<!--")
 NON_SCRIPT_SECTION_PREFIXES = (
     "**热门漫剧参考要点**",
@@ -48,6 +48,72 @@ NOVELISTIC_PATTERNS = (
     "好像",
     "彻底绝望",
     "所有的坚强",
+)
+AMBIGUOUS_ACTION_SUBJECTS = (
+    "他",
+    "她",
+    "它",
+    "他们",
+    "她们",
+    "对方",
+    "众人",
+    "几人",
+    "有人",
+    "那人",
+)
+THIN_ACTION_PATTERNS = (
+    "笑得",
+    "冷笑",
+    "苦笑",
+    "嘴角",
+    "脸色",
+    "眼神",
+    "目光",
+    "表情",
+    "沉默",
+    "愣住",
+    "一愣",
+    "发青",
+    "压不住",
+    "挺胸",
+)
+DYNAMIC_STAGING_PATTERNS = (
+    "看着",
+    "盯着",
+    "扫向",
+    "望向",
+    "指向",
+    "走近",
+    "走到",
+    "上前",
+    "退后",
+    "后退",
+    "后撤",
+    "转身",
+    "起身",
+    "站起",
+    "坐直",
+    "靠近",
+    "逼近",
+    "冲到",
+    "拦住",
+    "挡住",
+    "推开",
+    "拽住",
+    "抢过",
+    "递给",
+    "拿起",
+    "放下",
+    "摔",
+    "扔",
+    "丢",
+    "拍桌",
+    "一拍",
+    "打断",
+    "按灭",
+    "合上",
+    "交换眼神",
+    "互相打量",
 )
 
 
@@ -87,6 +153,20 @@ def visible_len(text: str) -> int:
     return len(text)
 
 
+def parse_dialogue(line: str) -> Optional[tuple[str, str, str]]:
+    match = DIALOGUE_RE.match(line)
+    if not match:
+        return None
+    speaker = match.group(1).strip()
+    tone = (match.group(2) or "").strip()
+    dialogue = match.group(3).strip()
+    if not (1 <= len(speaker) <= 18):
+        return None
+    if any(token in speaker for token in ("场景", "场号", "情节描述")):
+        return None
+    return speaker, tone, dialogue
+
+
 def is_dialogue(line: str) -> bool:
     if not line or line.startswith(ACTION_PREFIXES):
         return False
@@ -94,15 +174,41 @@ def is_dialogue(line: str) -> bool:
         return False
     if line.startswith("**"):
         return False
-    match = DIALOGUE_RE.match(line)
-    if not match:
-        return False
-    speaker = match.group(1).strip()
-    return 1 <= len(speaker) <= 18 and not any(token in speaker for token in ("场景", "场号", "情节描述"))
+    return parse_dialogue(line) is not None
 
 
 def is_action_or_visual(line: str) -> bool:
     return line.startswith("▲") or line.startswith("【") or line.startswith("**情节描述**")
+
+
+def strip_action_prefix(line: str) -> str:
+    text = line.strip()
+    if text.startswith("▲"):
+        text = text[1:].strip()
+    text = re.sub(r"^【[^】]{1,20}】", "", text).strip()
+    return text
+
+
+def has_ambiguous_action_subject(line: str) -> bool:
+    text = strip_action_prefix(line)
+    return any(text.startswith(subject) for subject in AMBIGUOUS_ACTION_SUBJECTS)
+
+
+def has_dynamic_staging(line: str) -> bool:
+    return any(pattern in line for pattern in DYNAMIC_STAGING_PATTERNS)
+
+
+def is_thin_action(line: str) -> bool:
+    text = strip_action_prefix(line)
+    if not text:
+        return False
+    if has_dynamic_staging(text):
+        return False
+    if has_ambiguous_action_subject(line):
+        return True
+    if visible_len(text) <= 14 and any(pattern in text for pattern in THIN_ACTION_PATTERNS):
+        return True
+    return False
 
 
 def clean_script_text(text: str) -> str:
@@ -135,6 +241,7 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
     episode_numbers: List[int] = []
     has_cliffhanger = False
     consecutive_dialogue: List[tuple[int, str]] = []
+    static_dialogue_window: List[tuple[int, str]] = []
     seen_scene = False
     in_reference_tail = False
 
@@ -154,12 +261,14 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
         line = raw_line.strip()
         if not line:
             consecutive_dialogue = []
+            static_dialogue_window = []
             continue
 
         title_match = EPISODE_TITLE_RE.match(line)
         if title_match:
             in_reference_tail = False
             episode_numbers.append(int(title_match.group(1)))
+            static_dialogue_window = []
 
         if line.startswith(NON_SCRIPT_SECTION_PREFIXES):
             add("non_script_section", "warning", idx, "包含参考/统计附注，优化稿应保留纯剧本净稿。", line)
@@ -172,6 +281,7 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
 
         if SCENE_RE.match(line):
             seen_scene = True
+            static_dialogue_window = []
 
         if "本集卡点" in line:
             has_cliffhanger = True
@@ -180,9 +290,9 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
             add("non_script_note", "warning", idx, "包含修订注释，优化稿应移除非剧本文案。", line)
 
         if is_dialogue(line):
-            match = DIALOGUE_RE.match(line)
-            assert match is not None
-            dialogue = match.group(2).strip()
+            parsed = parse_dialogue(line)
+            assert parsed is not None
+            _speaker, _tone, dialogue = parsed
             length = visible_len(dialogue)
             if length > LONG_DIALOGUE_SEVERE:
                 add("long_dialogue", "error", idx, f"对白超过 {LONG_DIALOGUE_SEVERE} 字，建议拆短并穿插动作。", line)
@@ -193,20 +303,31 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
                 add("stiff_dialogue", "warning", idx, "对白偏书面或解释感强，建议改成更口语、更有潜台词的短句。", line)
 
             consecutive_dialogue.append((idx, line))
+            static_dialogue_window.append((idx, line))
             if len(consecutive_dialogue) == 3:
                 first_idx, first_line = consecutive_dialogue[0]
                 add("dialogue_run", "warning", first_idx, "连续 3 句以上对白，中间应插入动作、表情或镜头。", first_line)
             elif len(consecutive_dialogue) > 3 and len(consecutive_dialogue) % 3 == 0:
                 first_idx, first_line = consecutive_dialogue[-3]
                 add("dialogue_run", "warning", first_idx, "长对话段仍缺少动作/画面/情绪节拍。", first_line)
+            if len(static_dialogue_window) >= 4:
+                first_idx, first_line = static_dialogue_window[0]
+                add("static_scene", "warning", first_idx, "连续对白缺少有效调度，建议加入走位、靠近、后退、打断、递物、压迫或路人反应。", first_line)
+                static_dialogue_window = static_dialogue_window[-1:]
         else:
             if is_action_or_visual(line):
                 consecutive_dialogue = []
             if line.startswith("▲"):
+                if has_ambiguous_action_subject(line):
+                    add("ambiguous_action_subject", "warning", idx, "动作行主体含糊，应用具体人物名写清楚谁带着什么情绪/动机做什么。", line)
+                if is_thin_action(line):
+                    add("thin_action", "warning", idx, "动作行只有表情或情绪，缺少人物、对象、动机或可导戏行为。", line)
                 if visible_len(line) > LONG_ACTION_LINE:
                     add("long_action", "warning", idx, "动作/画面描述过长，建议拆成精准可拍的短镜头。", line)
                 if any(pattern in line for pattern in NOVELISTIC_PATTERNS):
                     add("novelistic_action", "warning", idx, "非对白描写偏小说化，建议改成可拍的动作、表情或画面。", line)
+                if has_dynamic_staging(line):
+                    static_dialogue_window = []
 
     if not episode_numbers:
         add("missing_episode_title", "error", 0, "缺少“**第X集：标题**”格式标题。", lines[0] if lines else "")
@@ -294,21 +415,40 @@ def render_audit_report(audits: Sequence[ScriptFileAudit], issues: Sequence[Scri
     return "\n".join(lines).strip() + "\n"
 
 
-def build_polish_prompt(script_text: str, report_text: str, source_name: str) -> str:
+def build_polish_prompt(
+    script_text: str,
+    report_text: str,
+    source_name: str,
+    cards_context: Optional[str] = None,
+) -> str:
     cleaned = clean_script_text(script_text)
+    cards_block = ""
+    if cards_context:
+        cards_block = f"""
+人物卡/场景卡/剧情卡：
+```markdown
+{cards_context.strip()}
+```
+"""
     return f"""请按“短剧/漫剧分集剧本”的标准精修下面这集剧本，直接输出优化后的纯剧本文本，不要解释，不要输出分析报告。
 
 硬性要求：
-1. 情绪到位：情绪必须落在动作、表情、停顿、镜头或声音上。
-2. 脑洞吸引：保留并强化本集最大爽点/反转/悬念。
-3. 前后连贯且能卡点：保留集标题、场号、场景、出场人物；结尾必须有明确“本集卡点”。
-4. 台词口语化：每句尽量短，少解释，少废话，避免书面腔。
-5. 长台词和多轮对话之间必须插入动作、画面或情绪，不要让人物站着硬聊。
-6. 非对白描写要精准可拍，不要小说化心理描写。
-7. 移除修订注释、参考资料注释、格式自检统计等非剧本文案，保留纯剧本净稿。
+1. 动作三要素：动作行必须写清楚“人物 + 情绪/动机 + 行为对象/动作”。禁止用孤立的“他笑得真诚”“他挺胸”“她沉默”代替可导戏动作。
+2. 人物必须动起来：身份揭露、羞辱、反击、关系变化时，必须加入走位、靠近、后退、转身、打断、递物、道具、眼神交换、路人反应或压迫感调度。
+3. 爽感优先但主线不变：主角目标、关键反转和本集卡点不变；中间桥段、台词、路人反应、反派压迫方式可以改写得更爽。
+4. 先压后爽：先让反派/对手多占一点上风，强化反派讨厌点；再让主角装弱、蓄力或故作退让；最后突然反转打脸。
+5. 台词口语化：每句尽量短，少解释，少废话，允许更锋利、更有梗、更有打脸感。
+6. 前后连贯且能卡点：保留集标题、场号、场景、出场人物；结尾必须有明确“本集卡点”。
+7. 非对白描写要精准可拍，不要小说化心理描写；移除修订注释、参考资料注释、格式自检统计等非剧本文案。
+
+格式示例：
+- 不要写：▲他笑得真诚。
+- 应改为：▲江北看着陈菊，故意停顿半拍，把全场注意力引到陈菊身上。
+- 对白可写：江北（嘲讽）：你对菊花这么懂啊？
 
 本地质检发现的问题：
 {report_text.strip()}
+{cards_block}
 
 待精修文件：{source_name}
 

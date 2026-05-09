@@ -1,6 +1,6 @@
 # drama-script-creator
 
-中文剧本创作 CLI 与 ArkClaw/Codex Skill。它通过 NovelAdaptProxy 完成小说上传、改编任务启动、进度查询、日志查看、剧本下载，并支持对已生成剧本做本地质检和远端精修。
+中文剧本创作 CLI 与 ArkClaw/Codex Skill。它通过 NovelAdaptProxy 完成小说上传、改编任务启动、进度查询、日志查看、剧本下载，并支持人物卡/场景卡/剧情卡整理、本地质检和远端精修。
 
 ## ArkClaw 一键安装
 
@@ -70,7 +70,15 @@ drama config check
 
 ```bash
 source .env
-drama run novel/你的小说.txt --start-ep 1 --end-ep 30 --watch --out drama/你的作品名
+drama run novel/【小说第4章】喜欢什么花.txt --start-ep 1 --end-ep 1 --watch --out drama/喜欢什么花_剧本
+```
+
+未传 `--out` 时，CLI 会自动从原小说名推导输出目录：
+
+```bash
+drama run novel/【小说第4章】喜欢什么花.txt --start-ep 1 --end-ep 1 --watch
+# 输出目录：drama/喜欢什么花_剧本
+# 总稿文件：drama/喜欢什么花_剧本/喜欢什么花_剧本.txt
 ```
 
 分步执行：
@@ -79,7 +87,8 @@ drama run novel/你的小说.txt --start-ep 1 --end-ep 30 --watch --out drama/�
 drama novel upload novel/你的小说.txt
 drama adapt start --novel-id <novel_id> --start-ep 1 --end-ep 30
 drama job status <job_id> --watch
-drama scripts pull <job_id> --out drama/<作品名>
+drama scripts pull <job_id> --out drama/<作品名>_剧本
+drama cards pull <job_id> --out drama/<作品名>_剧本
 ```
 
 查看日志和产物：
@@ -92,9 +101,68 @@ drama job artifacts <job_id>
 剧本质检与精修：
 
 ```bash
-drama scripts audit drama/<作品名> --report drama/<作品名>/quality_report.md
-drama scripts polish drama/<作品名> --job-id <job_id> --out drama/<作品名>
-drama scripts audit drama/<作品名>/optimized --report drama/<作品名>/optimized_quality_report.md
+drama scripts audit drama/<作品名>_剧本 --report drama/<作品名>_剧本/quality_report.md
+drama cards pull <job_id> --out drama/<作品名>_剧本
+drama scripts polish drama/<作品名>_剧本 --job-id <job_id> --out drama/<作品名>_剧本
+drama scripts audit drama/<作品名>_剧本/optimized --report drama/<作品名>_剧本/optimized_quality_report.md
+```
+
+`audit` 会额外检查动作主体含糊、动作只有表情情绪、连续站桩对白等编剧反馈问题。`polish` 会自动读取 `drama/<作品名>_剧本/cards/cards.md` 或 `cards.json`，按“动作三要素、先压后爽、反派讨厌点、主线不变”的口径精修。
+
+默认命名会和原小说对齐并标明是剧本：`【小说第4章】喜欢什么花.txt` 会输出到 `drama/喜欢什么花_剧本`，并生成总稿 `喜欢什么花_剧本.txt`；精修后会生成 `喜欢什么花_精修剧本.txt`。
+
+## 产物结构
+
+一次完整改编和精修后，目录结构通常如下：
+
+```text
+drama/喜欢什么花_剧本/
+├── ep_001.txt
+├── 喜欢什么花_剧本.txt
+├── quality_report.md
+├── cards/
+│   ├── cards.md
+│   ├── cards.json
+│   └── raw/
+│       ├── personas.json
+│       ├── outlines.json
+│       ├── story_arcs.json
+│       └── episode_outlines.json
+├── _job_chat/
+│   └── ep_001_prompt.md
+└── optimized/
+    └── ep_001.txt
+```
+
+- `ep_*.txt`：远端下载或本地整理后的分集脚本。
+- `<作品名>_剧本.txt`：分集脚本汇总稿。
+- `cards/cards.md` 与 `cards/cards.json`：人物卡、场景卡、剧情卡；远端接口失败时会保留 raw 响应并在 Markdown 中标记待补充。
+- `quality_report.md`：本地质检报告。
+- `_job_chat/*_prompt.md`：发给远端精修的完整 prompt，便于复盘。
+- `optimized/` 与 `<作品名>_精修剧本.txt`：远端成功返回精修稿时生成。
+
+## 质检规则
+
+`drama scripts audit` 会保留原有长对白、小说化描写、缺少卡点、分集不连续等检查，并新增编剧反馈相关问题码：
+
+| 问题码 | 含义 |
+| --- | --- |
+| `ambiguous_action_subject` | 动作行以“他/她/对方/众人”等含糊主体开头，需要明确人物。 |
+| `thin_action` | 动作行只有表情或情绪，缺少人物、对象、动机或可导戏行为。 |
+| `static_scene` | 连续对白缺少走位、靠近、后退、道具、打断、路人反应等有效调度。 |
+
+对白解析支持带状态标注的格式，例如：
+
+```text
+江北（嘲讽）：你对菊花这么懂啊？
+老李（电话音，气急败坏）：他那是跟小静闹着玩！
+```
+
+推荐动作行写法：
+
+```text
+▲江北看着陈菊，故意停顿半拍，把全场注意力引到陈菊身上。
+江北（嘲讽）：你对菊花这么懂啊？
 ```
 
 通用 job_chat 调试：
