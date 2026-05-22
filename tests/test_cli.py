@@ -254,6 +254,38 @@ class DramaCliTest(unittest.TestCase):
             self.assertIn("contextless_dialogue", report)
             self.assertIn("thin_scene_opening", report)
 
+    def test_scripts_audit_reports_new_screenwriter_feedback_issues(self):
+        with self.runner.isolated_filesystem():
+            path = Path("ep_001.txt")
+            path.write_text(
+                "\n".join(
+                    [
+                        "**第1集：测试**",
+                        "**场号**: 1-1",
+                        "**场景**: 山口 - 夜 外",
+                        "**出场人物**: 沈旋安, 王县丞",
+                        "**情节描述**:",
+                        "▲山口风声很急，沈旋安站在火把前，王县丞站在她身后。",
+                        "▲王县丞站在人群边上，脸上写满不认同。",
+                        "沈旋安（看向群山）: 粮有了，弩有了，城也守住了。带路。",
+                        "【回忆】",
+                        "▲十八年前，云娘抱着婴儿冲进雨夜。",
+                        "**本集卡点**:",
+                        "沈旋安准备做下一件事。",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.runner.invoke(app, ["scripts", "audit", str(path), "--report", "report.md"])
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            report = Path("report.md").read_text(encoding="utf-8")
+            self.assertIn("novelistic_visual_cliche", report)
+            self.assertIn("dialogue_parenthetical_action", report)
+            self.assertIn("unanchored_memory", report)
+            self.assertIn("weak_cliffhanger", report)
+
     def test_scripts_audit_accepts_concrete_action_and_dialogue_tone(self):
         with self.runner.isolated_filesystem():
             path = Path("ep_001.txt")
@@ -279,6 +311,40 @@ class DramaCliTest(unittest.TestCase):
             report = Path("report.md").read_text(encoding="utf-8")
             self.assertNotIn("ambiguous_action_subject", report)
             self.assertNotIn("thin_action", report)
+
+    def test_scripts_audit_accepts_action_before_dialogue_memory_anchor_and_strong_cliffhanger(self):
+        with self.runner.isolated_filesystem():
+            path = Path("ep_001.txt")
+            path.write_text(
+                "\n".join(
+                    [
+                        "**第1集：测试**",
+                        "**场号**: 1-1",
+                        "**场景**: 山口 - 夜 外",
+                        "**出场人物**: 沈旋安, 王县丞",
+                        "**情节描述**:",
+                        "▲山口风声很急，沈旋安握住旧帕，站在火把前，王县丞把工牌扣到桌上。",
+                        "▲沈旋安看向群山，合上工册。",
+                        "沈旋安（冷声）: 粮有了，弩有了，城也守住了。带路。",
+                        "【回忆】",
+                        "▲十八年前，雨声里云娘把旧帕塞进襁褓。",
+                        "【镜头回到当下】",
+                        "▲沈旋安把旧帕压回袖中，转身走向山路。",
+                        "**本集卡点**:",
+                        "粮仓刚满，西北狼烟升起，三百骑正直扑西陵粮仓。",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.runner.invoke(app, ["scripts", "audit", str(path), "--report", "report.md"])
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            report = Path("report.md").read_text(encoding="utf-8")
+            self.assertNotIn("novelistic_visual_cliche", report)
+            self.assertNotIn("dialogue_parenthetical_action", report)
+            self.assertNotIn("unanchored_memory", report)
+            self.assertNotIn("weak_cliffhanger", report)
 
     def test_scripts_audit_accepts_context_rich_dialogue_and_scene_opening(self):
         with self.runner.isolated_filesystem():
@@ -332,6 +398,9 @@ class DramaCliTest(unittest.TestCase):
             self.assertIn("主线不变", prompt)
             self.assertIn("信息不能丢", prompt)
             self.assertIn("场景开头", prompt)
+            self.assertIn("括号里不放动作", prompt)
+            self.assertIn("危机/信息差/反转", prompt)
+            self.assertIn("回忆必须桥接前后文", prompt)
 
     def test_scripts_polish_loads_cards_context_in_prompt(self):
         client = FakeClient([])

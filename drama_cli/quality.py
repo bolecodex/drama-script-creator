@@ -49,6 +49,91 @@ NOVELISTIC_PATTERNS = (
     "彻底绝望",
     "所有的坚强",
 )
+NOVELISTIC_VISUAL_CLICHES = (
+    "脸上写满",
+    "眼底压着",
+    "眼底压住",
+    "眼底藏着",
+    "眼底闪过",
+    "眸中",
+    "心头一震",
+    "心里一震",
+    "心底一沉",
+    "眼神里写着",
+    "满脸都是",
+)
+PARENTHETICAL_ACTION_PATTERNS = (
+    "看向",
+    "看着",
+    "盯着",
+    "望向",
+    "指向",
+    "走到",
+    "走近",
+    "站起",
+    "起身",
+    "转身",
+    "回头",
+    "低头",
+    "抬头",
+    "抬手",
+    "抬眼",
+    "拿起",
+    "递出",
+    "递给",
+    "合上",
+    "推开",
+    "拦住",
+    "按住",
+    "扣住",
+    "收进",
+    "放下",
+    "掀开",
+    "拉开",
+    "握住",
+    "压住",
+    "拍下",
+    "翻开",
+    "跪下",
+)
+MEMORY_MARKERS = (
+    "回忆",
+    "闪回",
+    "梦境",
+    "梦里",
+    "怪梦",
+    "十八年前",
+    "七年后",
+)
+MEMORY_ANCHOR_PATTERNS = (
+    "听见",
+    "看见",
+    "摸到",
+    "握住",
+    "攥住",
+    "盯住",
+    "旧帕",
+    "手帕",
+    "襁褓",
+    "高烧",
+    "雨声",
+    "马蹄",
+    "账册",
+    "触到",
+    "想起",
+    "记起",
+)
+MEMORY_RETURN_PATTERNS = (
+    "回到当下",
+    "回到现在",
+    "切回当下",
+    "切回现在",
+    "镜头回到",
+    "回到",
+    "当下",
+    "现在",
+    "眼前",
+)
 AMBIGUOUS_ACTION_SUBJECTS = (
     "他",
     "她",
@@ -193,6 +278,52 @@ SCENE_OPENING_POSITION_PATTERNS = (
     "跪成",
     "站成",
 )
+STRONG_CLIFFHANGER_PATTERNS = (
+    "危机",
+    "来袭",
+    "夜袭",
+    "逼近",
+    "冲来",
+    "毁",
+    "断",
+    "烧",
+    "杀",
+    "死",
+    "抓",
+    "押",
+    "追兵",
+    "狼烟",
+    "暗令",
+    "密旨",
+    "密信",
+    "盯上",
+    "暴露",
+    "身份",
+    "身世",
+    "真相",
+    "秘密",
+    "不知道",
+    "没人知道",
+    "信息差",
+    "反转",
+    "反而",
+    "竟",
+    "却",
+    "原来",
+    "突然",
+    "无粮",
+    "断粮",
+    "坏种",
+    "阻碍",
+    "探子",
+    "草图",
+    "粮仓",
+    "铁轨",
+    "外敌",
+    "太子",
+    "周通判",
+    "皇城",
+)
 
 
 @dataclass
@@ -300,6 +431,30 @@ def has_scene_opening_position(lines: Sequence[str]) -> bool:
     return any(pattern in text for pattern in SCENE_OPENING_POSITION_PATTERNS)
 
 
+def has_novelistic_visual_cliche(text: str) -> bool:
+    return any(pattern in text for pattern in NOVELISTIC_VISUAL_CLICHES)
+
+
+def has_parenthetical_action(tone: str) -> bool:
+    return any(pattern in tone for pattern in PARENTHETICAL_ACTION_PATTERNS)
+
+
+def is_cliffhanger_line(line: str) -> bool:
+    return line.startswith("**本集卡点**") or line.startswith("本集卡点")
+
+
+def extract_section_content(line: str) -> str:
+    parts = re.split(r"[:：]", line, maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else ""
+
+
+def is_weak_cliffhanger(line: str) -> bool:
+    content = extract_section_content(line)
+    if not content:
+        return False
+    return not any(pattern in content for pattern in STRONG_CLIFFHANGER_PATTERNS)
+
+
 def is_thin_action(line: str) -> bool:
     text = strip_action_prefix(line)
     if not text:
@@ -346,6 +501,10 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
     static_dialogue_window: List[tuple[int, str]] = []
     pending_scene_opening = False
     opening_action_lines: List[tuple[int, str]] = []
+    memory_candidates: List[tuple[int, str]] = []
+    memory_has_anchor = False
+    memory_has_return = False
+    pending_cliffhanger: Optional[tuple[int, str]] = None
     seen_scene = False
     in_reference_tail = False
 
@@ -392,6 +551,12 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
             consecutive_dialogue = []
             static_dialogue_window = []
             continue
+
+        if pending_cliffhanger and not line.startswith("**"):
+            cliffhanger_idx, cliffhanger_line = pending_cliffhanger
+            if is_weak_cliffhanger(f"{cliffhanger_line}: {line}"):
+                add("weak_cliffhanger", "warning", cliffhanger_idx, "本集卡点偏弱，应卡危机、信息差或反转，而不是只总结下一步。", line)
+            pending_cliffhanger = None
 
         title_match = EPISODE_TITLE_RE.match(line)
         scene_match = SCENE_RE.match(line)
@@ -442,6 +607,9 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
             if has_contextless_dialogue(dialogue):
                 add("contextless_dialogue", "warning", idx, "对白只抛信息标签或半截结论，建议补上赋税/粮仓/目标/因果，让没读过小说的观众也听懂。", line)
 
+            if _tone and has_parenthetical_action(_tone):
+                add("dialogue_parenthetical_action", "warning", idx, "对白括号里出现动作，建议移到说话前动作行，括号只保留语气、声音或情绪。", line)
+
             consecutive_dialogue.append((idx, line))
             static_dialogue_window.append((idx, line))
             if len(consecutive_dialogue) == 3:
@@ -450,7 +618,7 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
             elif len(consecutive_dialogue) > 3 and len(consecutive_dialogue) % 3 == 0:
                 first_idx, first_line = consecutive_dialogue[-3]
                 add("dialogue_run", "warning", first_idx, "长对话段仍缺少动作/画面/情绪节拍。", first_line)
-            if len(static_dialogue_window) >= 4:
+            if len(static_dialogue_window) >= 5:
                 first_idx, first_line = static_dialogue_window[0]
                 add("static_scene", "warning", first_idx, "连续对白缺少有效调度，建议加入走位、靠近、后退、打断、递物、压迫或路人反应。", first_line)
                 static_dialogue_window = static_dialogue_window[-1:]
@@ -466,6 +634,8 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
             if pending_scene_opening and len(opening_action_lines) < 2 and line.startswith(("▲", "【")):
                 opening_action_lines.append((idx, line))
             if line.startswith("▲"):
+                if has_novelistic_visual_cliche(line):
+                    add("novelistic_visual_cliche", "warning", idx, "动作行含小说化视觉/心理套话，建议改成可拍行为、道具反应或走位压迫。", line)
                 if has_ambiguous_action_subject(line):
                     add("ambiguous_action_subject", "warning", idx, "动作行主体含糊，应用具体人物名写清楚谁带着什么情绪/动机做什么。", line)
                 if is_thin_action(line):
@@ -477,8 +647,33 @@ def audit_script_file(path: Path) -> ScriptFileAudit:
                 if has_dynamic_staging(line):
                     static_dialogue_window = []
 
+        if is_cliffhanger_line(line):
+            if extract_section_content(line):
+                if is_weak_cliffhanger(line):
+                    add("weak_cliffhanger", "warning", idx, "本集卡点偏弱，应卡危机、信息差或反转，而不是只总结下一步。", line)
+            else:
+                pending_cliffhanger = (idx, line)
+
+        if any(marker in line for marker in MEMORY_MARKERS):
+            memory_candidates.append((idx, line))
+            window = "\n".join(lines[max(0, idx - 3) : min(len(lines), idx + 4)])
+            if any(pattern in window for pattern in MEMORY_ANCHOR_PATTERNS):
+                memory_has_anchor = True
+            if any(pattern in window for pattern in MEMORY_RETURN_PATTERNS):
+                memory_has_return = True
+
     if pending_scene_opening:
         flush_scene_opening(max(len(lines) - 1, 0), lines[-1] if lines else "")
+
+    if memory_candidates and not (memory_has_anchor and memory_has_return):
+        first_idx, first_line = memory_candidates[0]
+        add(
+            "unanchored_memory",
+            "warning",
+            first_idx,
+            "回忆/梦/插叙缺少触发物、回到当下或现实影响，建议补成“触发 -> 回忆 -> 回到当下后改变行动”。",
+            first_line,
+        )
 
     if not episode_numbers:
         add("missing_episode_title", "error", 0, "缺少“**第X集：标题**”格式标题。", lines[0] if lines else "")
@@ -550,6 +745,9 @@ def render_audit_report(audits: Sequence[ScriptFileAudit], issues: Sequence[Scri
         "- 台词口语化、短句化，但不能只抛标签或半截信息。",
         "- 关键前因要回填清楚，让没读过小说的观众知道人物在争什么。",
         "- 每个新场景开头先交代环境、主要人物站位和入场关系。",
+        "- 对白括号只放语气/声音/情绪，动作要放到说话前。",
+        "- 回忆/插叙必须有触发、回到当下和现实影响。",
+        "- 卡点必须卡危机、信息差或反转。",
         "- 长对话中必须穿插动作、画面和情绪节拍。",
         "- 非对白描写只写可拍信息，不写小说化心理说明。",
         "",
@@ -593,8 +791,12 @@ def build_polish_prompt(
 5. 信息不能丢：不能为了短把赋税、粮仓、赈粮、无水无矿、无官坊、百姓工册/粮册等关键前因删掉。每场对白都要让没读过小说的观众听懂人物在争什么、怕什么、要证明什么。
 6. 台词口语化：每句尽量短，少解释，少废话，但要写成白话因果句，不能只抛“连跳十二级”“无大渠、无官坊”这类半截信息。
 7. 场景开头先摆清楚：每个新场景开头用 1-2 行动作交代环境、在场人物站位和关系张力；人物中途进场必须写清“推门进来/从窗边转身/从人群后走出”等入场动作。
-8. 前后连贯且能卡点：保留集标题、场号、场景、出场人物；结尾必须有明确“本集卡点”。
-9. 非对白描写要精准可拍，不要小说化心理描写；移除修订注释、参考资料注释、格式自检统计等非剧本文案。
+8. 括号里不放动作：对白括号只保留语气、声音、情绪，如“冷声、发抖、压低”；“看向、指、递、拿、抬头、回头、盯着、起身”等动作必须移到前置动作行，或写成“沈旋安看向群山：……”。
+9. 回忆必须桥接前后文：每段回忆/梦/插叙都要有触发物或触发动作，结束后要回到当下并改变人物行动；不要不看前后文硬插回忆内容。
+10. 卡点只能卡危机/信息差/反转：结尾不能只总结下一步，要让观众看到更大的危险、别人不知道的秘密，或局势反转。
+11. 原小说情绪不够时允许补强压迫和爽点：主线不变，但可增加反派加码、群众反应、证据落地、倒计时、道具威胁和打脸节拍。
+12. 前后连贯且能卡点：保留集标题、场号、场景、出场人物；结尾必须有明确“本集卡点”。
+13. 非对白描写要精准可拍，不要小说化心理描写；移除修订注释、参考资料注释、格式自检统计等非剧本文案。
 
 格式示例：
 - 不要写：▲他笑得真诚。
@@ -604,6 +806,13 @@ def build_polish_prompt(
 - 应改为：陛下（压怒）：年年倒数第一的漠北，你告诉朕它今年税收比整个大丰都多？
 - 不要写：工部尚书：西陵无大渠，无官坊，也无大矿。
 - 应改为：工部尚书：西陵无大渠、无官坊、无大矿，如何收上来这么多赋税？
+- 不要写：▲王县丞站在人群边上，脸上写满不认同。
+- 应改为：▲王县丞把手里的工牌往桌上一扣，挡住妇人上前登记。
+- 不要写：沈旋安（看向群山）：粮有了，弩有了，城也守住了。带路。
+- 应改为：▲沈旋安站起身，把工册合上，看向群山。
+  沈旋安：粮有了，弩有了，城也守住了。带路。
+- 不要写：**本集卡点**：沈旋安准备做下一件事。
+- 应改为：**本集卡点**：粮仓刚满，西北狼烟升起，三百骑正直扑西陵粮仓。
 
 本地质检发现的问题：
 {report_text.strip()}
