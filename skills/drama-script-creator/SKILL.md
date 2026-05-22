@@ -1,6 +1,6 @@
 ---
 name: drama-script-creator
-description: 使用中文处理小说改编剧本、漫剧脚本、NovelAdaptProxy 改编任务、剧本产物查询下载，以及剧本质检、精修、优化台词、增强卡点、压缩废话、检查前后连贯。用于需要把小说上传到 NovelAdaptProxy、启动改编、查看任务进度、拉取日志、整理/下载/优化剧本产物的场景；也用于编剧反馈、动作三要素、人物卡、场景卡、剧情卡、反派讨厌点、打脸、先抑后扬、爽感优先等短剧精修场景；不用于纯本地原创写作且无需调用改编平台的任务。
+description: 使用中文处理小说改编剧本、漫剧脚本、NovelAdaptProxy 改编任务、剧本产物查询下载，以及剧本质检、精修、优化台词、增强卡点、压缩废话、检查前后连贯。用于需要把小说上传到 NovelAdaptProxy、启动改编、查看任务进度、拉取日志、整理/下载/优化剧本产物的场景；也用于编剧反馈、动作三要素、人物卡、场景卡、道具卡、剧情卡、反派讨厌点、打脸、先抑后扬、爽感优先等短剧精修场景；不用于纯本地原创写作且无需调用改编平台的任务。
 ---
 
 # 剧本创作与改编执行
@@ -11,32 +11,36 @@ description: 使用中文处理小说改编剧本、漫剧脚本、NovelAdaptPro
 
 - 用户要“上传小说、启动改编、查进度、下载剧本、看日志”时，使用 `drama` CLI。
 - 用户要“优化剧本、精修台词、增强情绪/脑洞/卡点、检查连贯性、去掉废话和小说化描写”时，先用 `drama scripts audit`，再按需用 `drama scripts polish`。
-- 用户提到编剧反馈、人物卡、场景卡、剧情卡、动作三要素、反派讨厌点、打脸、爽感优先时，读取 `references/script_quality.md` 并优先使用 `drama cards pull` + `drama scripts polish`。
+- 用户提到编剧反馈、人物卡、场景卡、道具卡、剧情卡、动作三要素、反派讨厌点、打脸、爽感优先时，读取 `references/script_quality.md` 并优先使用 `drama cards pull` + `drama scripts polish`。
 - 用户只问 NovelAdaptProxy 的接口细节时，读取 `references/novel_adapt_proxy.md`。
 - 用户只问剧本质量标准或精修口径时，读取 `references/script_quality.md`。
 - 用户要求直接创作原创剧本且不涉及 NovelAdaptProxy 时，不要强行调用 CLI。
 
 ## 改编流程
 
-1. 先检查配置：`drama config check`。
+1. 先检查配置：`drama config check`。CLI 会自动读取当前目录或上级目录里的 `.env`，不要因为 AK/SK 写在 `.env` 里就要求用户手动 `source .env`。
 2. 若用户给了小说 txt，优先执行一键流程：
    `drama run <小说txt> --start-ep 1 --end-ep 100 --watch`
-   默认输出到 `drama/<原小说名>_剧本`，并生成 `<原小说名>_剧本.txt` 总稿。
+   默认输出到 `drama/<原小说名>_剧本`，并生成 `<原小说名>_剧本.txt` 总稿，同时保存给编剧看的剧本资料卡到 `cards/剧本资料卡/`。
+   - CLI 会在上传前检测章节标题，并自动把 `【第1章 标题】` / `【第1章】标题` 标准化为 `第1章 标题`。
+   - 如果提示未检测到 `第X章 标题`，先整理小说文本再上传；不要把后端拆章失败的任务继续当成正常改编任务。
 3. 若用户要分步控制：
    - `drama novel upload <小说txt>`
    - `drama adapt start --novel-id <novel_id> --start-ep <n> --end-ep <n>`
    - `drama job status <job_id> --watch`
    - `drama scripts pull <job_id> --out drama/<job_id>`
    - `drama cards pull <job_id> --out drama/<job_id>`
-4. 任务异常时先看日志：`drama job log <job_id>`，再根据错误信息给出中文排查建议。
+4. 任务异常或超时时，先看状态、日志和产物结构：`drama job status <job_id> --watch`、`drama job log <job_id>`、`drama job artifacts <job_id>`，再根据错误信息给出中文排查建议。
+5. 如果 `drama scripts pull` 没有下载到任何剧本，或 `drama cards pull` 显示人物卡/场景卡/道具卡/剧情卡全为 0，不要宣称已经进入剧本生成/卡片整理阶段。必须说明远端尚未返回有效产物，并继续查状态/日志/产物；必要时再基于已有本地剧本手动补齐资料卡。
 
 ## 精修流程
 
-1. 若有 `job_id`，先拉卡片：`drama cards pull <job_id> --out <输出目录>`。
-2. 先质检：`drama scripts audit <剧本文件或目录> --report <输出目录>/quality_report.md`。
+1. 若有 `job_id`，先拉剧本资料卡：`drama cards pull <job_id> --out <输出目录>`。它会写入 `cards/cards.md`、`cards/cards.json`、`cards/剧本资料卡/*.md`，包含人物卡、场景卡、道具卡、剧情卡和分集大纲；道具卡由大纲里的关键道具/可用道具字段归一化生成。原始响应会保留在 `cards/raw/*.json`。如果四类卡全为 0，先按改编流程第 5 条排查，不要把空卡当资料卡交付。
+2. 先质检：`drama scripts audit <剧本文件或目录> --report <输出目录>/quality_report.md`。重点看是否有长对白、连续对白、含糊动作、站桩对白、信息断裂对白、场景开头缺站位和卡点缺失。
 3. 若用户要自动精修，调用远端 job 对话：`drama scripts polish <剧本文件或目录> --job-id <job_id> --out <输出目录>`。
-4. 精修后再跑一次 `drama scripts audit <输出目录>/optimized`，确认长台词、连续对白、含糊动作、站桩对白、非剧本文案和卡点问题是否减少。
-5. 若 `job_chat` 字段不兼容，改用 `--payload-key content` 复试；不要覆盖原稿。
+4. 如果用户给了原小说/大纲/编剧反馈，精修前先对照原文回填关键前因；不要为了文本简洁删掉“赋税为何异常、粮仓为何空、赈粮谁负责、为什么无水无矿无官坊、百姓工册/粮册证明了什么”等观众理解必需信息。
+5. 精修后再跑一次 `drama scripts audit <输出目录>/optimized`，确认长台词、连续对白、含糊动作、站桩对白、信息断裂对白、场景开头缺站位、非剧本文案和卡点问题是否减少。
+6. 若 `job_chat` 字段不兼容，改用 `--payload-key content` 复试；不要覆盖原稿。
 
 ## 精修硬标准
 
@@ -44,6 +48,9 @@ description: 使用中文处理小说改编剧本、漫剧脚本、NovelAdaptPro
 - 脑洞吸引：每集保留并强化最大爽点、反转或悬念。
 - 前后连贯且能卡点：分集、场号、人物状态要连续，结尾必须有钩子。
 - 台词口语化：短句、少解释、少废话，避免书面腔。
+- 信息不能丢：小说改剧本时必须保住关键前因和争论对象；每场对白要让没读过小说的观众知道人物在争什么、怕什么、要证明什么。
+- 白话因果句优先：不要写“今年正月到三月，连跳十二级”“西陵无大渠，无官坊，也无大矿”这种半截信息；改成“年年倒数第一的漠北，你告诉朕它今年税收比整个大丰都多？”“西陵无大渠、无官坊、无大矿，如何收上来这么多赋税？”
+- 场景开场站位：每个新场景开头用 1-2 行动作交代环境、主要人物站位和关系张力；人物中途进场必须写“推门进来/从窗边转身/从人群后走出”等入场动作。
 - 长对话中穿插动作和画面，不让人物站着硬聊。
 - 非对白描写精准可拍，不写小说化心理说明。
 - 动作行必须有“人物 + 情绪/动机 + 行为对象/动作”，不要写“他笑得真诚”这类导演无法导戏的句子。
@@ -55,7 +62,7 @@ description: 使用中文处理小说改编剧本、漫剧脚本、NovelAdaptPro
 - 在运行命令前，用中文说明当前步骤和目的。
 - 若缺少 `VOLC_ACCESSKEY` 或 `VOLC_SECRETKEY`，提示用户配置环境变量，不要索要明文密钥。
 - 下载完成后，说明输出目录和关键文件；如需要再帮助用户检查剧本内容质量。
-- 对长任务可以定期查询状态，但不要伪造任务结果。
+- 对长任务可以定期查询状态，但不要伪造任务结果；空卡片、空剧本、只有中间产物都不能当成最终交付。
 
 ## 参考
 

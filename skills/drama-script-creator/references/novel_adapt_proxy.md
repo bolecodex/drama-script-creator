@@ -28,6 +28,11 @@ CLI 只读取环境变量：
 - `get_job_artifacts`：获取任务产物结构。
 - `get_job_log`：获取任务日志，可能返回纯文本而不是 JSON。
 - `download_job_file`：按相对路径下载产物，响应包含 base64 的 `file_data`。
+- `get_personas`：获取人物卡中间产物。
+- `get_outlines`：获取 Step2/3 剧情大纲中间产物。
+- `get_story_arcs`：获取 Step4 故事弧线中间产物。
+- `get_episode_outlines`：获取 Step6 分集大纲中间产物。
+- `get_quotes`：获取金句/台词库相关产物。
 - `get_scripts`：获取 Step7 剧本内容与下载指引。
 - `job_chat`：面向单个 job 的对话精修入口，CLI 默认发送 `job_id` 与 `message`。
 - `get_job_messages`：获取 job 对话历史。
@@ -42,6 +47,7 @@ CLI 只读取环境变量：
 - `drama job artifacts <job_id>` -> `get_job_artifacts`。
 - `drama job chat <job_id> --message-file <prompt.md>` -> `job_chat`。
 - `drama scripts pull <job_id> --out <dir>` -> `get_scripts` + `download_job_file`，必要时回退读取 `get_job_artifacts`。
+- `drama cards pull <job_id> --out <dir>` -> `get_personas` + `get_outlines` + `get_story_arcs` + `get_episode_outlines`，写入给编剧看的 `cards/剧本资料卡/*.md`，包含人物卡、场景卡、道具卡、剧情卡和分集大纲；道具卡从大纲里的关键道具/可用道具字段归一化生成，同时在 `cards/raw/*.json` 保留原始响应。
 - `drama scripts audit <file-or-dir>` -> 本地剧本质量质检，不调用远端。
 - `drama scripts polish <file-or-dir> --job-id <job_id>` -> 本地质检 + `job_chat` 精修。
 - `drama run <txt> --watch --out <dir>` -> 上传、启动、等待、下载的一键编排。

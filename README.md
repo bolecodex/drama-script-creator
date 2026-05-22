@@ -1,8 +1,8 @@
 # drama-script-creator
 
-小白用户请先看：[QUICKSTART.md](QUICKSTART.md)
+小白用户请先看：[USER_GUIDE.md](USER_GUIDE.md)
 
-中文剧本创作 CLI 与 ArkClaw/Codex Skill。它通过 NovelAdaptProxy 完成小说上传、改编任务启动、进度查询、日志查看、剧本下载，并支持人物卡/场景卡/剧情卡整理、本地质检和远端精修。
+中文剧本创作 CLI 与 ArkClaw/Codex Skill。它通过 NovelAdaptProxy 完成小说上传、改编任务启动、进度查询、日志查看、剧本下载，并支持人物卡/场景卡/道具卡/剧情卡整理、本地质检和远端精修。
 
 ## ArkClaw 一键安装
 
@@ -57,21 +57,19 @@ export VOLC_SECRETKEY="你的火山引擎 Secret Access Key"
 export VOLC_REGION="cn-north-1"
 ```
 
-在当前 shell 生效：
+检查配置：
 
 ```bash
-source .env
 drama config check
 ```
 
-`.env` 包含密钥，已经在 `.gitignore` 中忽略，不要提交。
+CLI 会自动读取当前目录或上级目录里的 `.env`。如果你已经在 shell 里导出了同名环境变量，会优先使用 shell 里的值。`.env` 包含密钥，已经在 `.gitignore` 中忽略，不要提交。
 
 ## CLI 使用示例
 
 上传小说并一键改编：
 
 ```bash
-source .env
 drama run novel/【小说第4章】喜欢什么花.txt --start-ep 1 --end-ep 1 --watch --out drama/喜欢什么花_剧本
 ```
 
@@ -81,6 +79,7 @@ drama run novel/【小说第4章】喜欢什么花.txt --start-ep 1 --end-ep 1 -
 drama run novel/【小说第4章】喜欢什么花.txt --start-ep 1 --end-ep 1 --watch
 # 输出目录：drama/喜欢什么花_剧本
 # 总稿文件：drama/喜欢什么花_剧本/喜欢什么花_剧本.txt
+# 剧本资料卡：drama/喜欢什么花_剧本/cards/剧本资料卡/
 ```
 
 分步执行：
@@ -100,6 +99,15 @@ drama job log <job_id>
 drama job artifacts <job_id>
 ```
 
+章节标题预检：
+
+```bash
+drama run novel/你的小说.txt --start-ep 1 --end-ep 30 --watch
+# 上传前会检测标准章节行，并自动把 `【第1章 标题】` 转成 `第1章 标题`
+```
+
+如果终端提示没有检测到 `第X章 标题`，先整理小说章节标题再上传。后端拆章失败时，任务可能长时间停在前置阶段，后续不会真正进入剧本生成和卡片整理。
+
 剧本质检与精修：
 
 ```bash
@@ -109,7 +117,9 @@ drama scripts polish drama/<作品名>_剧本 --job-id <job_id> --out drama/<作
 drama scripts audit drama/<作品名>_剧本/optimized --report drama/<作品名>_剧本/optimized_quality_report.md
 ```
 
-`audit` 会额外检查动作主体含糊、动作只有表情情绪、连续站桩对白等编剧反馈问题。`polish` 会自动读取 `drama/<作品名>_剧本/cards/cards.md` 或 `cards.json`，按“动作三要素、先压后爽、反派讨厌点、主线不变”的口径精修。
+`drama run --watch` 成功后会自动保存剧本和给编剧看的剧本资料卡。`drama cards pull` 会保存 NovelAdaptProxy 的人物卡、剧情大纲、故事弧线、分集大纲原始响应到 `cards/raw/`，同时整理出可直接阅读的 `cards/剧本资料卡/*.md`；其中道具卡会从大纲里的关键道具、可用道具、画面道具等字段归一化生成。`audit` 会额外检查动作主体含糊、动作只有表情情绪、连续站桩对白等编剧反馈问题。`polish` 会自动读取 `drama/<作品名>_剧本/cards/cards.md` 或 `cards.json`，按“动作三要素、先压后爽、反派讨厌点、主线不变”的口径精修。
+
+当没有整理出人物卡、场景卡、道具卡、剧情卡时，CLI 会在终端和 `cards/cards.md` 里写入数据警告。不要把 0 张卡片当作已完成交付；应继续查看 `drama job status <job_id> --watch`、`drama job log <job_id>` 和 `drama job artifacts <job_id>`，确认产物里出现剧本文件或分集产物后再下载整理。
 
 默认命名会和原小说对齐并标明是剧本：`【小说第4章】喜欢什么花.txt` 会输出到 `drama/喜欢什么花_剧本`，并生成总稿 `喜欢什么花_剧本.txt`；精修后会生成 `喜欢什么花_精修剧本.txt`。
 
@@ -125,6 +135,13 @@ drama/喜欢什么花_剧本/
 ├── cards/
 │   ├── cards.md
 │   ├── cards.json
+│   ├── 剧本资料卡/
+│   │   ├── 00_资料卡总览.md
+│   │   ├── 01_人物卡.md
+│   │   ├── 02_场景卡.md
+│   │   ├── 03_道具卡.md
+│   │   ├── 04_剧情卡.md
+│   │   └── 05_分集大纲.md
 │   └── raw/
 │       ├── personas.json
 │       ├── outlines.json
@@ -138,7 +155,9 @@ drama/喜欢什么花_剧本/
 
 - `ep_*.txt`：远端下载或本地整理后的分集脚本。
 - `<作品名>_剧本.txt`：分集脚本汇总稿。
-- `cards/cards.md` 与 `cards/cards.json`：人物卡、场景卡、剧情卡；远端接口失败时会保留 raw 响应并在 Markdown 中标记待补充。
+- `cards/cards.md` 与 `cards/cards.json`：人物卡、场景卡、道具卡、剧情卡；远端接口失败时会保留 raw 响应并在 Markdown 中标记待补充。
+- `cards/剧本资料卡/`：给编剧直接看的资料卡，包含人物卡、场景卡、道具卡、剧情卡和分集大纲。
+- `cards/raw/`：后台保留的 API 原始 JSON 响应，用于排查和复盘。
 - `quality_report.md`：本地质检报告。
 - `_job_chat/*_prompt.md`：发给远端精修的完整 prompt，便于复盘。
 - `optimized/` 与 `<作品名>_精修剧本.txt`：远端成功返回精修稿时生成。

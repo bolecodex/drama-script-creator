@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
+from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 
@@ -10,6 +12,7 @@ SERVICE = "cdp_saas"
 VERSION = "2022-08-01"
 ACTION = "NovelAdaptProxy"
 DEFAULT_REGION = "cn-north-1"
+DOTENV_KEYS = {"VOLC_ACCESSKEY", "VOLC_SECRETKEY", "VOLC_REGION"}
 
 
 class DramaApiError(RuntimeError):
@@ -20,7 +23,59 @@ def sdk_available() -> bool:
     return importlib.util.find_spec("volcenginesdkcore") is not None
 
 
+def dotenv_paths() -> Tuple[Path, ...]:
+    paths = []
+    seen = set()
+    explicit = os.getenv("DRAMA_ENV_FILE")
+    candidates = [Path(explicit).expanduser()] if explicit else []
+    candidates.extend(parent / ".env" for parent in (Path.cwd(), *Path.cwd().parents))
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        paths.append(resolved)
+    return tuple(paths)
+
+
+def parse_dotenv_line(line: str) -> Optional[Tuple[str, str]]:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped[len("export ") :].strip()
+    if "=" not in stripped:
+        return None
+    key, value = stripped.split("=", 1)
+    key = key.strip()
+    if key not in DOTENV_KEYS:
+        return None
+    value = value.strip()
+    try:
+        pieces = shlex.split(value, comments=not value.startswith(("'", '"')), posix=True)
+    except ValueError:
+        pieces = [value.strip("'\"")]
+    parsed = pieces[0] if pieces else ""
+    return key, parsed
+
+
+def load_dotenv() -> None:
+    for path in dotenv_paths():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            parsed = parse_dotenv_line(line)
+            if not parsed:
+                continue
+            key, value = parsed
+            if os.getenv(key) is None:
+                os.environ[key] = value
+
+
 def read_env() -> Dict[str, Optional[str]]:
+    load_dotenv()
     return {
         "VOLC_ACCESSKEY": os.getenv("VOLC_ACCESSKEY"),
         "VOLC_SECRETKEY": os.getenv("VOLC_SECRETKEY"),

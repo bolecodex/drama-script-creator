@@ -1,12 +1,13 @@
 import base64
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from typer.testing import CliRunner
 
-from drama_cli.api import NovelAdaptProxyClient
-from drama_cli.main import app, normalize_work_title
+from drama_cli.api import NovelAdaptProxyClient, read_env
+from drama_cli.main import app, normalize_chapter_headings_text, normalize_work_title
 
 
 class FakeClient:
@@ -49,6 +50,50 @@ class DramaCliTest(unittest.TestCase):
         self.assertEqual(payload["file_name"], "novel.txt")
         self.assertEqual(base64.b64decode(payload["file_data"]).decode("utf-8"), "第一章")
         self.assertIn("novel-1", result.output)
+
+    def test_read_env_loads_local_dotenv(self):
+        with self.runner.isolated_filesystem():
+            Path(".env").write_text(
+                'export VOLC_ACCESSKEY="ak-from-env"\n'
+                'VOLC_SECRETKEY="sk-from-env"\n'
+                "VOLC_REGION=cn-shanghai\n",
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    key: value
+                    for key, value in os.environ.items()
+                    if key not in {"VOLC_ACCESSKEY", "VOLC_SECRETKEY", "VOLC_REGION", "DRAMA_ENV_FILE"}
+                },
+                clear=True,
+            ):
+                env = read_env()
+
+        self.assertEqual(env["VOLC_ACCESSKEY"], "ak-from-env")
+        self.assertEqual(env["VOLC_SECRETKEY"], "sk-from-env")
+        self.assertEqual(env["VOLC_REGION"], "cn-shanghai")
+
+    def test_normalize_chapter_headings_text_handles_backend_unfriendly_brackets(self):
+        text, count = normalize_chapter_headings_text("【第1章 一箱白银】\n正文\n【第2章】荒地绝境\n")
+
+        self.assertEqual(count, 2)
+        self.assertIn("第1章 一箱白银", text)
+        self.assertIn("第2章 荒地绝境", text)
+
+    def test_run_normalizes_bracketed_chapter_headings_before_upload(self):
+        client = FakeClient([{"novel_id": "novel-1"}, {"ok": True, "job_id": "job-1", "status": "queued"}])
+        with self.runner.isolated_filesystem():
+            novel = Path("novel.txt")
+            novel.write_text("【第1章 一箱白银】\n正文", encoding="utf-8")
+            result = self.invoke_with_client(client, ["run", str(novel), "--start-ep", "1", "--end-ep", "1", "--no-watch"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        payload = client.calls[0][1]
+        uploaded = base64.b64decode(payload["file_data"]).decode("utf-8")
+        self.assertIn("第1章 一箱白银", uploaded)
+        self.assertNotIn("【第1章 一箱白银】", uploaded)
+        self.assertIn("已标准化章节标题", result.output)
 
     def test_proxy_client_injects_path_type_into_do_call_payload(self):
         class RawApi:
@@ -182,6 +227,33 @@ class DramaCliTest(unittest.TestCase):
             self.assertIn("thin_action", report)
             self.assertIn("static_scene", report)
 
+    def test_scripts_audit_reports_contextless_dialogue_and_scene_opening_issues(self):
+        with self.runner.isolated_filesystem():
+            path = Path("ep_001.txt")
+            path.write_text(
+                "\n".join(
+                    [
+                        "**第1集：测试**",
+                        "**场号**: 1-1",
+                        "**场景**: 朝堂 - 日 内",
+                        "**出场人物**: 陛下, 户部尚书",
+                        "**情节描述**:",
+                        "▲王县丞把旧粮册扔到桌上，封皮落满灰。",
+                        "陛下（压怒）: 漠北西陵，去年倒数第一。",
+                        "户部尚书: 今年正月到三月，连跳十二级。",
+                        "**本集卡点**: 殿外传来脚步声。",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.runner.invoke(app, ["scripts", "audit", str(path), "--report", "report.md"])
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            report = Path("report.md").read_text(encoding="utf-8")
+            self.assertIn("contextless_dialogue", report)
+            self.assertIn("thin_scene_opening", report)
+
     def test_scripts_audit_accepts_concrete_action_and_dialogue_tone(self):
         with self.runner.isolated_filesystem():
             path = Path("ep_001.txt")
@@ -208,6 +280,33 @@ class DramaCliTest(unittest.TestCase):
             self.assertNotIn("ambiguous_action_subject", report)
             self.assertNotIn("thin_action", report)
 
+    def test_scripts_audit_accepts_context_rich_dialogue_and_scene_opening(self):
+        with self.runner.isolated_filesystem():
+            path = Path("ep_001.txt")
+            path.write_text(
+                "\n".join(
+                    [
+                        "**第1集：测试**",
+                        "**场号**: 1-1",
+                        "**场景**: 朝堂 - 日 内",
+                        "**出场人物**: 陛下, 户部尚书, 工部尚书",
+                        "**情节描述**:",
+                        "▲金銮殿内，户部尚书跪在殿心，工部尚书站在案前，陛下坐在龙案后压着账册。",
+                        "陛下（压怒）: 年年倒数第一的漠北，你告诉朕它今年税收比整个大丰都多？",
+                        "工部尚书: 西陵无大渠、无官坊、无大矿，如何收上来这么多赋税？",
+                        "**本集卡点**: 殿外传来脚步声。",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.runner.invoke(app, ["scripts", "audit", str(path), "--report", "report.md"])
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            report = Path("report.md").read_text(encoding="utf-8")
+            self.assertNotIn("contextless_dialogue", report)
+            self.assertNotIn("thin_scene_opening", report)
+
     def test_scripts_polish_dry_run_generates_prompt_without_remote_call(self):
         client = FakeClient([])
         with self.runner.isolated_filesystem():
@@ -231,6 +330,8 @@ class DramaCliTest(unittest.TestCase):
             self.assertIn("先压后爽", prompt)
             self.assertIn("反派讨厌点", prompt)
             self.assertIn("主线不变", prompt)
+            self.assertIn("信息不能丢", prompt)
+            self.assertIn("场景开头", prompt)
 
     def test_scripts_polish_loads_cards_context_in_prompt(self):
         client = FakeClient([])
@@ -250,14 +351,14 @@ class DramaCliTest(unittest.TestCase):
 
             self.assertEqual(result.exit_code, 0, result.output)
             prompt = Path("_job_chat/ep_001_prompt.md").read_text(encoding="utf-8")
-            self.assertIn("人物卡/场景卡/剧情卡", prompt)
+            self.assertIn("人物卡/场景卡/道具卡/剧情卡", prompt)
             self.assertIn("讨厌圣母", prompt)
 
     def test_cards_pull_writes_markdown_json_and_raw_files(self):
         client = FakeClient(
             [
                 {"ok": True, "data": [{"name": "苏烬", "role": "男主", "personality": "直爽", "hate_points": ["圣母"]}]},
-                {"ok": True, "data": [{"location": "办公室", "visual_anchors": ["电话"], "movement_opportunities": ["按灭烟头"]}]},
+                {"ok": True, "data": [{"location": "办公室", "visual_anchors": ["电话"], "active_props": ["电话"], "movement_opportunities": ["按灭烟头"]}]},
                 {"ok": True, "data": [{"episode": 1, "mainline": "苏烬丢工作", "payoff": "电话打脸"}]},
                 {"ok": True, "data": [{"episode": 1, "conflict": "王总逼道歉", "cliffhanger": "视频曝光"}]},
             ]
@@ -268,13 +369,49 @@ class DramaCliTest(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual([call[0] for call in client.calls], ["get_personas", "get_outlines", "get_story_arcs", "get_episode_outlines"])
             self.assertTrue(Path("out/cards/raw/personas.json").exists())
+            self.assertTrue(Path("out/cards/剧本资料卡/00_资料卡总览.md").exists())
+            self.assertTrue(Path("out/cards/剧本资料卡/01_人物卡.md").exists())
+            self.assertTrue(Path("out/cards/剧本资料卡/02_场景卡.md").exists())
+            self.assertTrue(Path("out/cards/剧本资料卡/03_道具卡.md").exists())
+            self.assertTrue(Path("out/cards/剧本资料卡/04_剧情卡.md").exists())
+            self.assertTrue(Path("out/cards/剧本资料卡/05_分集大纲.md").exists())
+            self.assertFalse(Path("out/cards/intermediate_outputs").exists())
             self.assertTrue(Path("out/cards/cards.json").exists())
             self.assertTrue(Path("out/cards/cards.md").exists())
             cards_json = Path("out/cards/cards.json").read_text(encoding="utf-8")
             cards_md = Path("out/cards/cards.md").read_text(encoding="utf-8")
+            overview_md = Path("out/cards/剧本资料卡/00_资料卡总览.md").read_text(encoding="utf-8")
+            props_md = Path("out/cards/剧本资料卡/03_道具卡.md").read_text(encoding="utf-8")
+            episode_md = Path("out/cards/剧本资料卡/05_分集大纲.md").read_text(encoding="utf-8")
             self.assertIn("苏烬", cards_json)
             self.assertIn("人物卡", cards_md)
+            self.assertIn("道具卡", cards_md)
             self.assertIn("剧情卡", cards_md)
+            self.assertIn("建议阅读顺序", overview_md)
+            self.assertIn("电话", props_md)
+            self.assertIn("第1集", episode_md)
+
+    def test_cards_pull_warns_when_all_cards_are_empty(self):
+        client = FakeClient(
+            [
+                {"ok": True, "data": []},
+                {"ok": True, "data": []},
+                {"ok": True, "data": []},
+                {"ok": True, "data": []},
+            ]
+        )
+        with self.runner.isolated_filesystem():
+            result = self.invoke_with_client(client, ["cards", "pull", "job-1", "--out", "out"])
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("任务还没进入或完成剧本生成", result.output)
+            self.assertIn("整理阶段", result.output)
+            self.assertIn("不要把空卡片当作已整理完成", result.output)
+            cards_json = Path("out/cards/cards.json").read_text(encoding="utf-8")
+            cards_md = Path("out/cards/cards.md").read_text(encoding="utf-8")
+            self.assertIn("warnings", cards_json)
+            self.assertIn("数据警告", cards_md)
+            self.assertIn("道具卡", result.output)
 
     def test_job_chat_uses_message_payload_and_writes_response(self):
         client = FakeClient([{"ok": True, "message": "收到"}])
@@ -325,6 +462,10 @@ class DramaCliTest(unittest.TestCase):
                     "file_name": "ep_001.txt",
                     "file_data": base64.b64encode(script_bytes).decode("utf-8"),
                 },
+                {"ok": True, "data": [{"name": "苏烬"}]},
+                {"ok": True, "data": [{"location": "办公室", "active_props": ["电话"]}]},
+                {"ok": True, "data": [{"episode": 1, "mainline": "主线"}]},
+                {"ok": True, "data": [{"episode": 1, "cliffhanger": "卡点"}]},
             ]
         )
         with self.runner.isolated_filesystem():
@@ -335,6 +476,9 @@ class DramaCliTest(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertTrue(Path("drama/喜欢什么花_剧本/ep_001.txt").exists())
             self.assertTrue(Path("drama/喜欢什么花_剧本/喜欢什么花_剧本.txt").exists())
+            self.assertTrue(Path("drama/喜欢什么花_剧本/cards/剧本资料卡/00_资料卡总览.md").exists())
+            self.assertTrue(Path("drama/喜欢什么花_剧本/cards/剧本资料卡/01_人物卡.md").exists())
+            self.assertTrue(Path("drama/喜欢什么花_剧本/cards/剧本资料卡/03_道具卡.md").exists())
 
     def test_run_respects_explicit_out_but_keeps_novel_title_bundle(self):
         script_bytes = "第1集剧本".encode("utf-8")
@@ -349,6 +493,10 @@ class DramaCliTest(unittest.TestCase):
                     "file_name": "ep_001.txt",
                     "file_data": base64.b64encode(script_bytes).decode("utf-8"),
                 },
+                {"ok": True, "data": [{"name": "苏烬"}]},
+                {"ok": True, "data": [{"location": "办公室", "active_props": ["电话"]}]},
+                {"ok": True, "data": [{"episode": 1, "mainline": "主线"}]},
+                {"ok": True, "data": [{"episode": 1, "cliffhanger": "卡点"}]},
             ]
         )
         with self.runner.isolated_filesystem():
@@ -362,6 +510,7 @@ class DramaCliTest(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertTrue(Path("custom/ep_001.txt").exists())
             self.assertTrue(Path("custom/喜欢什么花_剧本.txt").exists())
+            self.assertTrue(Path("custom/cards/剧本资料卡/05_分集大纲.md").exists())
             self.assertFalse(Path("drama/喜欢什么花_剧本").exists())
 
 

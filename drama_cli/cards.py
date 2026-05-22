@@ -11,12 +11,26 @@ CARD_ENDPOINTS = {
     "story_arcs": "get_story_arcs",
     "episode_outlines": "get_episode_outlines",
 }
+WRITER_CARDS_DIRNAME = "剧本资料卡"
+PROP_SOURCE_KEYS = (
+    "active_props",
+    "props",
+    "key_props",
+    "important_props",
+    "prop_cards",
+    "道具",
+    "关键道具",
+    "可用道具",
+    "画面道具",
+)
+PROP_NAME_KEYS = ("name", "prop", "item", "object", "title", "名称", "道具", "物件")
 
 
 def empty_cards(job_id: str, raw_files: Optional[List[str]] = None) -> Dict[str, Any]:
     return {
         "characters": [],
         "scenes": [],
+        "props": [],
         "plot": [],
         "source": {
             "job_id": job_id,
@@ -29,6 +43,7 @@ def normalize_cards(job_id: str, raw: Dict[str, Any], raw_files: Optional[List[s
     cards = empty_cards(job_id, raw_files)
     cards["characters"] = normalize_characters(raw.get("personas"))
     cards["scenes"] = normalize_scenes(raw)
+    cards["props"] = normalize_props(raw)
     cards["plot"] = normalize_plot(raw)
     return cards
 
@@ -90,6 +105,95 @@ def normalize_scenes(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     return scenes
 
 
+def normalize_props(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+    props: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for source_name in ("props", "episode_outlines", "outlines", "story_arcs"):
+        for idx, parent in enumerate(coerce_items(raw.get(source_name)), start=1):
+            if not isinstance(parent, dict):
+                continue
+            for key in PROP_SOURCE_KEYS:
+                for entry in iter_prop_entries(pick_value(parent, key)):
+                    card = build_prop_card(entry, parent, idx)
+                    name = card.get("name")
+                    if not name:
+                        continue
+                    prop_key = normalize_prop_key(name)
+                    if prop_key not in props:
+                        props[prop_key] = card
+                        order.append(prop_key)
+                    else:
+                        merge_prop_card(props[prop_key], card)
+    return [props[key] for key in order]
+
+
+def iter_prop_entries(value: Any) -> List[Dict[str, Any]]:
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        return [{"name": item} for item in coerce_string_list(value)]
+    if isinstance(value, list):
+        entries: List[Dict[str, Any]] = []
+        for item in value:
+            entries.extend(iter_prop_entries(item))
+        return entries
+    if isinstance(value, dict):
+        name = pick_string(value, *PROP_NAME_KEYS)
+        if name:
+            return [value]
+        entries = []
+        for key, item in value.items():
+            if key in PROP_SOURCE_KEYS:
+                entries.extend(iter_prop_entries(item))
+            elif isinstance(item, dict):
+                entry = {"name": key, **item}
+                entries.append(entry)
+            elif isinstance(item, list):
+                entries.append({"name": key, "dramatic_function": "、".join(coerce_string_list(item))})
+            elif item not in (None, ""):
+                entries.append({"name": key, "dramatic_function": str(item)})
+        return entries
+    return [{"name": str(value)}]
+
+
+def build_prop_card(entry: Dict[str, Any], parent: Dict[str, Any], fallback_episode: int) -> Dict[str, Any]:
+    name = pick_string(entry, *PROP_NAME_KEYS)
+    episode = pick_value(parent, "episode", "episode_number", "集数", "第几集") or fallback_episode
+    scene = pick_string(parent, "location", "scene", "场景", "地点", "place")
+    dramatic_function = pick_string(entry, "dramatic_function", "function", "作用", "剧情作用", "功能", "purpose")
+    if not dramatic_function:
+        dramatic_function = pick_string(parent, "key_event", "关键事件", "mainline", "主线", "conflict", "冲突")
+    return {
+        "name": name,
+        "category": pick_string(entry, "category", "type", "类别", "类型"),
+        "first_episode": episode,
+        "episodes": [episode] if episode not in (None, "") else [],
+        "related_scenes": [scene] if scene else [],
+        "visual_use": pick_string(entry, "visual_use", "visual", "画面用途", "视觉用途", "usage", "用法", "使用方式"),
+        "dramatic_function": dramatic_function,
+        "payoff": pick_string(entry, "payoff", "reversal", "爽点", "回收", "伏笔回收"),
+        "handling_rules": coerce_string_list(pick_value(entry, "handling_rules", "rules", "使用规则", "注意事项")),
+    }
+
+
+def normalize_prop_key(name: str) -> str:
+    return rejoin_whitespace(name).lower()
+
+
+def rejoin_whitespace(value: str) -> str:
+    return " ".join(str(value).strip().split())
+
+
+def merge_prop_card(target: Dict[str, Any], incoming: Dict[str, Any]) -> None:
+    for key in ("category", "visual_use", "dramatic_function", "payoff"):
+        if not target.get(key) and incoming.get(key):
+            target[key] = incoming[key]
+    if not target.get("first_episode") and incoming.get("first_episode"):
+        target["first_episode"] = incoming["first_episode"]
+    for key in ("episodes", "related_scenes", "handling_rules"):
+        target[key] = merge_string_lists(target.get(key), incoming.get(key))
+
+
 def normalize_plot(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     items = coerce_items(raw.get("episode_outlines")) or coerce_items(raw.get("story_arcs")) or coerce_items(raw.get("outlines"))
     plot: List[Dict[str, Any]] = []
@@ -126,9 +230,15 @@ def render_cards_markdown(cards: Dict[str, Any], missing_sections: Optional[List
         f"- job_id：{cards.get('source', {}).get('job_id', '')}",
         f"- 原始文件：{', '.join(cards.get('source', {}).get('raw_files', [])) or '无'}",
         "",
-        "## 人物卡",
-        "",
     ]
+    warnings = cards.get("source", {}).get("warnings") or []
+    if warnings:
+        lines.extend(["## 数据警告", ""])
+        for warning in warnings:
+            lines.append(f"- {warning}")
+        lines.append("")
+
+    lines.extend(["## 人物卡", ""])
     characters = cards.get("characters") or []
     if not characters:
         lines.append("- 待补充")
@@ -157,6 +267,21 @@ def render_cards_markdown(cards: Dict[str, Any], missing_sections: Optional[List
         lines.append(f"- 调度机会：{join_or_pending(scene.get('movement_opportunities'))}")
         lines.append("")
 
+    lines.extend(["## 道具卡", ""])
+    props = cards.get("props") or []
+    if not props:
+        lines.append("- 待补充")
+    for prop in props:
+        lines.append(f"### {prop.get('name') or '未命名道具'}")
+        lines.append(f"- 类别：{prop.get('category') or '待补充'}")
+        lines.append(f"- 首次出现：{format_episode(prop.get('first_episode'))}")
+        lines.append(f"- 关联场景：{join_or_pending(prop.get('related_scenes'))}")
+        lines.append(f"- 画面用途：{prop.get('visual_use') or '待补充'}")
+        lines.append(f"- 剧情作用：{prop.get('dramatic_function') or '待补充'}")
+        lines.append(f"- 爽点/回收：{prop.get('payoff') or '待补充'}")
+        lines.append(f"- 使用规则：{join_or_pending(prop.get('handling_rules'))}")
+        lines.append("")
+
     lines.extend(["## 剧情卡", ""])
     plot = cards.get("plot") or []
     if not plot:
@@ -176,6 +301,171 @@ def render_cards_markdown(cards: Dict[str, Any], missing_sections: Optional[List
         for section in missing_sections:
             lines.append(f"- {section}")
     return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_overview(job_id: str, raw_files: List[str], cards: Dict[str, Any], missing_sections: Optional[List[str]] = None) -> str:
+    missing = set(missing_sections or [])
+    lines = [
+        "# 资料卡总览",
+        "",
+        f"- job_id：{job_id}",
+        "- 说明：这里是给编剧阅读的剧本资料卡，用来快速了解人物、场景、道具、剧情和分集规划。",
+        "- 原始接口响应仍保留在 `../raw/`，用于排查和复盘，不建议编剧优先阅读。",
+        "",
+        "## 建议阅读顺序",
+        "",
+        "1. `01_人物卡.md`：先看人物性格、关系和台词风格。",
+        "2. `02_场景卡.md`：再看主要场景、道具和调度机会。",
+        "3. `03_道具卡.md`：确认关键物件、画面用途和伏笔回收。",
+        "4. `04_剧情卡.md`：确认主线、冲突、反转和爽点。",
+        "5. `05_分集大纲.md`：最后看每集怎么推进、怎么卡点。",
+        "",
+        "## 数据状态",
+        "",
+    ]
+    lines.append(f"- 人物卡：{format_card_status(len(cards.get('characters') or []), 'personas' in missing)}")
+    lines.append(f"- 场景卡：{format_card_status(len(cards.get('scenes') or []), {'outlines', 'episode_outlines'}.issubset(missing))}")
+    lines.append(f"- 道具卡：{format_card_status(len(cards.get('props') or []), False)}")
+    lines.append(f"- 剧情卡：{format_card_status(len(cards.get('plot') or []), {'outlines', 'story_arcs', 'episode_outlines'}.issubset(missing))}")
+    lines.append(f"- 分集大纲：{'待补充/接口失败' if 'episode_outlines' in missing else '已保存'}")
+
+    lines.extend(["", "## 原始 API 响应", ""])
+    for raw_file in raw_files:
+        lines.append(f"- `{raw_file}`")
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_characters(cards: Dict[str, Any], missing_sections: Optional[List[str]] = None) -> str:
+    lines = ["# 人物卡", ""]
+    if "personas" in set(missing_sections or []):
+        lines.extend(["- 待补充：人物卡接口未返回可用数据。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    characters = cards.get("characters") or []
+    if not characters:
+        lines.extend(["- 待补充：暂未提取到人物信息。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    for char in characters:
+        lines.append(f"## {char.get('name') or '未命名人物'}")
+        lines.append(f"- 身份/定位：{char.get('role') or '待补充'}")
+        lines.append(f"- 阵营：{char.get('faction') or '待补充'}")
+        lines.append(f"- 性格：{char.get('personality') or '待补充'}")
+        lines.append(f"- 观众立场：{char.get('audience_position') or '待补充'}")
+        lines.append(f"- 讨厌点：{join_or_pending(char.get('hate_points'))}")
+        lines.append(f"- 爽点回收：{join_or_pending(char.get('payoff_methods'))}")
+        lines.append(f"- 人物关系：{format_relationships(char.get('relationships'))}")
+        lines.append(f"- 台词风格：{char.get('dialogue_style') or '待补充'}")
+        lines.append(f"- 行为规则：{join_or_pending(char.get('behavior_rules'))}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_scenes(cards: Dict[str, Any], missing_sections: Optional[List[str]] = None) -> str:
+    lines = ["# 场景卡", ""]
+    if {"outlines", "episode_outlines"}.issubset(set(missing_sections or [])):
+        lines.extend(["- 待补充：场景相关接口未返回可用数据。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    scenes = cards.get("scenes") or []
+    if not scenes:
+        lines.extend(["- 待补充：暂未提取到明确场景。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    for scene in scenes:
+        lines.append(f"## {scene.get('id') or '未命名场景'}")
+        lines.append(f"- 地点：{scene.get('location') or '待补充'}")
+        lines.append(f"- 视觉锚点：{join_or_pending(scene.get('visual_anchors'))}")
+        lines.append(f"- 可用道具：{join_or_pending(scene.get('active_props'))}")
+        lines.append(f"- 权力关系：{scene.get('power_relations') or '待补充'}")
+        lines.append(f"- 可用调度：{join_or_pending(scene.get('movement_opportunities'))}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_props(cards: Dict[str, Any]) -> str:
+    lines = ["# 道具卡", ""]
+    props = cards.get("props") or []
+    if not props:
+        lines.extend(["- 待补充：暂未从大纲中提取到关键道具。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    for prop in props:
+        lines.append(f"## {prop.get('name') or '未命名道具'}")
+        lines.append(f"- 类别：{prop.get('category') or '待补充'}")
+        lines.append(f"- 首次出现：{format_episode(prop.get('first_episode'))}")
+        lines.append(f"- 关联集数：{join_or_pending([format_episode(value) for value in prop.get('episodes') or []])}")
+        lines.append(f"- 关联场景：{join_or_pending(prop.get('related_scenes'))}")
+        lines.append(f"- 画面用途：{prop.get('visual_use') or '待补充'}")
+        lines.append(f"- 剧情作用：{prop.get('dramatic_function') or '待补充'}")
+        lines.append(f"- 爽点/回收：{prop.get('payoff') or '待补充'}")
+        lines.append(f"- 使用规则：{join_or_pending(prop.get('handling_rules'))}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_plot(cards: Dict[str, Any], missing_sections: Optional[List[str]] = None) -> str:
+    lines = ["# 剧情卡", ""]
+    if {"outlines", "story_arcs", "episode_outlines"}.issubset(set(missing_sections or [])):
+        lines.extend(["- 待补充：剧情相关接口未返回可用数据。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    plot = cards.get("plot") or []
+    if not plot:
+        lines.extend(["- 待补充：暂未提取到剧情卡。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    for beat in plot:
+        lines.append(f"## 第{beat.get('episode')}集")
+        lines.append(f"- 主线：{beat.get('mainline') or '待补充'}")
+        lines.append(f"- 冲突：{beat.get('conflict') or '待补充'}")
+        lines.append(f"- 先压：{beat.get('suppression') or '待补充'}")
+        lines.append(f"- 反转：{beat.get('reversal') or '待补充'}")
+        lines.append(f"- 爽点：{beat.get('payoff') or '待补充'}")
+        lines.append(f"- 卡点：{beat.get('cliffhanger') or '待补充'}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_episode_outlines(raw_episode_outlines: Any, missing_sections: Optional[List[str]] = None) -> str:
+    lines = ["# 分集大纲", ""]
+    if "episode_outlines" in set(missing_sections or []):
+        lines.extend(["- 待补充：分集大纲接口未返回可用数据。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    items = coerce_items(raw_episode_outlines)
+    if not items:
+        lines.extend(["- 待补充：暂未提取到分集大纲。", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            lines.append(f"## 第{idx}集")
+            lines.append(f"- 内容：{item}")
+            lines.append("")
+            continue
+        episode = pick_value(item, "episode", "episode_number", "集数", "第几集") or idx
+        title = pick_string(item, "title", "标题", "episode_title")
+        heading = f"第{episode}集" + (f"：{title}" if title else "")
+        lines.append(f"## {heading}")
+        lines.append(f"- 主线：{pick_string(item, 'mainline', '主线', 'summary', '概要', '剧情') or '待补充'}")
+        lines.append(f"- 关键事件：{pick_string(item, 'key_event', '关键事件', 'event', '事件') or '待补充'}")
+        lines.append(f"- 冲突：{pick_string(item, 'conflict', '冲突', '矛盾') or '待补充'}")
+        lines.append(f"- 爽点：{pick_string(item, 'payoff', '爽点', '爽感') or '待补充'}")
+        lines.append(f"- 结尾钩子：{pick_string(item, 'cliffhanger', '卡点', '钩子') or '待补充'}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def render_writer_cards(job_id: str, cards: Dict[str, Any], raw: Dict[str, Any], raw_files: List[str], missing_sections: Optional[List[str]] = None) -> Dict[str, str]:
+    return {
+        "00_资料卡总览.md": render_writer_overview(job_id, raw_files, cards, missing_sections),
+        "01_人物卡.md": render_writer_characters(cards, missing_sections),
+        "02_场景卡.md": render_writer_scenes(cards, missing_sections),
+        "03_道具卡.md": render_writer_props(cards),
+        "04_剧情卡.md": render_writer_plot(cards, missing_sections),
+        "05_分集大纲.md": render_writer_episode_outlines(raw.get("episode_outlines"), missing_sections),
+    }
 
 
 def load_cards_context(base_dir: Path) -> Optional[str]:
@@ -202,7 +492,7 @@ def coerce_items(value: Any) -> List[Any]:
     if isinstance(value, list):
         return value
     if isinstance(value, dict):
-        for key in ("characters", "personas", "items", "data", "list", "episodes", "outlines", "story_arcs"):
+        for key in ("characters", "personas", "items", "data", "list", "episodes", "outlines", "story_arcs", "props"):
             nested = value.get(key)
             if isinstance(nested, list):
                 return nested
@@ -254,3 +544,44 @@ def coerce_string_list(value: Any) -> List[str]:
 def join_or_pending(values: Any) -> str:
     items = coerce_string_list(values)
     return "、".join(items) if items else "待补充"
+
+
+def merge_string_lists(first: Any, second: Any) -> List[str]:
+    merged: List[str] = []
+    seen: set[str] = set()
+    for value in coerce_string_list(first) + coerce_string_list(second):
+        key = rejoin_whitespace(value)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append(value)
+    return merged
+
+
+def format_episode(value: Any) -> str:
+    if value in (None, ""):
+        return "待补充"
+    text = str(value).strip()
+    if text.startswith("第"):
+        return text
+    return f"第{text}集"
+
+
+def format_card_status(count: int, missing: bool = False) -> str:
+    if missing:
+        return "待补充/接口失败"
+    if count <= 0:
+        return "待补充"
+    return f"已保存（{count}条）"
+
+
+def format_relationships(value: Any) -> str:
+    if not value:
+        return "待补充"
+    if isinstance(value, dict):
+        parts = [f"{key}：{pick_string({'v': item}, 'v')}" for key, item in value.items()]
+        return "；".join(parts) if parts else "待补充"
+    if isinstance(value, list):
+        parts = [pick_string({"v": item}, "v") for item in value if item not in (None, "")]
+        return "；".join(parts) if parts else "待补充"
+    return str(value)

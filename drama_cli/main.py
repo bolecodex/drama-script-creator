@@ -5,7 +5,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import click
 import click.decorators as click_decorators
@@ -25,7 +25,14 @@ from .api import (
     read_env,
     sdk_available,
 )
-from .cards import CARD_ENDPOINTS, load_cards_context, normalize_cards, render_cards_markdown
+from .cards import (
+    CARD_ENDPOINTS,
+    WRITER_CARDS_DIRNAME,
+    load_cards_context,
+    normalize_cards,
+    render_cards_markdown,
+    render_writer_cards,
+)
 from .quality import (
     audit_scripts,
     build_polish_prompt,
@@ -74,7 +81,7 @@ novel_app = typer.Typer(help="小说文件上传相关命令。", no_args_is_hel
 adapt_app = typer.Typer(help="改编任务启动相关命令。", no_args_is_help=True)
 job_app = typer.Typer(help="任务状态、日志与产物查询。", no_args_is_help=True)
 scripts_app = typer.Typer(help="剧本产物下载与整理。", no_args_is_help=True)
-cards_app = typer.Typer(help="人物卡、场景卡与剧情卡。", no_args_is_help=True)
+cards_app = typer.Typer(help="人物卡、场景卡、道具卡与剧情卡。", no_args_is_help=True)
 
 app.add_typer(config_app, name="config")
 app.add_typer(novel_app, name="novel")
@@ -98,6 +105,19 @@ TERMINAL_STATUSES = {
 SUCCESS_STATUSES = {"success", "succeeded", "completed", "complete", "done", "finished"}
 DOWNLOAD_REL_KEYS = {"rel", "path", "file_path", "relative_path"}
 NOVEL_LABEL_RE = re.compile(r"^【[^】]*小说[^】]*】\s*")
+CHAPTER_NUMBER_PATTERN = r"[0-9零〇一二三四五六七八九十百千万两]+"
+STANDARD_CHAPTER_RE = re.compile(
+    rf"(?m)^[ \t\u3000]*第[ \t\u3000]*{CHAPTER_NUMBER_PATTERN}[ \t\u3000]*章(?:[ \t\u3000:：、.-]+[^\r\n]+)?[ \t\u3000]*$"
+)
+BRACKETED_CHAPTER_TRAILING_RE = re.compile(
+    rf"(?m)^(?P<indent>[ \t\u3000]*)【[ \t\u3000]*第[ \t\u3000]*(?P<num>{CHAPTER_NUMBER_PATTERN})[ \t\u3000]*章[ \t\u3000]*】[ \t\u3000]*(?P<title>[^\r\n]+)$"
+)
+BRACKETED_CHAPTER_LINE_RE = re.compile(
+    rf"(?m)^(?P<indent>[ \t\u3000]*)【[ \t\u3000]*第[ \t\u3000]*(?P<num>{CHAPTER_NUMBER_PATTERN})[ \t\u3000]*章[ \t\u3000]*(?P<title>[^】\r\n]*)】[ \t\u3000]*$"
+)
+EMPTY_CARDS_WARNING = (
+    "未整理出人物卡、场景卡、道具卡或剧情卡；通常说明任务还没进入或完成剧本生成/卡片整理阶段。"
+)
 
 
 def build_client() -> NovelAdaptProxyClient:
@@ -120,6 +140,74 @@ def normalize_work_title(value: str) -> str:
     title = re.sub(r"[_-]?剧本$", "", title).strip()
     title = re.sub(r"[_-]?精修剧本$", "", title).strip()
     return title or "未命名作品"
+
+
+def count_standard_chapter_headings(text: str) -> int:
+    return len(STANDARD_CHAPTER_RE.findall(text))
+
+
+def normalize_chapter_headings_text(text: str) -> Tuple[str, int]:
+    replacements = 0
+
+    def repl(match: re.Match[str]) -> str:
+        nonlocal replacements
+        replacements += 1
+        indent = match.group("indent") or ""
+        num = re.sub(r"[ \t\u3000]+", "", match.group("num") or "")
+        title = (match.group("title") or "").strip()
+        return f"{indent}第{num}章{(' ' + title) if title else ''}"
+
+    text = BRACKETED_CHAPTER_TRAILING_RE.sub(repl, text)
+    text = BRACKETED_CHAPTER_LINE_RE.sub(repl, text)
+    return text, replacements
+
+
+def decode_novel_text(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(encoding), encoding
+        except UnicodeDecodeError:
+            continue
+    return None, None
+
+
+def prepare_upload_bytes(txt_file: Path, normalize_chapters: bool = True) -> Tuple[bytes, Dict[str, Any]]:
+    raw = txt_file.read_bytes()
+    text, encoding = decode_novel_text(raw)
+    stats: Dict[str, Any] = {
+        "text_file": text is not None,
+        "encoding": encoding,
+        "original_standard_chapters": 0,
+        "normalized_chapters": 0,
+        "final_standard_chapters": 0,
+    }
+    if text is None:
+        return raw, stats
+
+    stats["original_standard_chapters"] = count_standard_chapter_headings(text)
+    if normalize_chapters:
+        text, normalized = normalize_chapter_headings_text(text)
+        stats["normalized_chapters"] = normalized
+    stats["final_standard_chapters"] = count_standard_chapter_headings(text)
+    return text.encode("utf-8"), stats
+
+
+def report_upload_preflight(stats: Dict[str, Any]) -> None:
+    if not stats.get("text_file"):
+        console.print("[yellow]未能按文本解码小说文件，已按原始字节上传，无法预检章节标题。[/yellow]")
+        return
+    if stats.get("normalized_chapters"):
+        console.print(
+            "[green]已标准化章节标题：[/green]"
+            f"{stats['normalized_chapters']} 处 `【第X章】` -> `第X章`，远端更容易识别章节。"
+        )
+    if not stats.get("final_standard_chapters"):
+        console.print(
+            "[yellow]未检测到标准章节标题 `第X章 标题`，远端可能无法正确拆章；"
+            "建议确认小说文本包含清晰章节行。[/yellow]"
+        )
+    else:
+        console.print(f"[green]检测到章节标题：[/green] {stats['final_standard_chapters']} 处。")
 
 
 def script_output_dir_for_novel(txt_file: Path) -> Path:
@@ -204,7 +292,12 @@ def wait_for_job(
         if is_terminal_status(last_response):
             return last_response
         if timeout is not None and time.monotonic() - started >= timeout:
-            fail(f"等待超时：{timeout} 秒内任务未结束")
+            status = status_value(last_response) or "未知"
+            fail(
+                f"等待超时：{timeout} 秒内任务未结束；job_id={job_id}，当前状态={status}。"
+                "请继续运行 `drama job status <job_id> --watch`，或用 "
+                "`drama job log <job_id>` / `drama job artifacts <job_id>` 确认是否已进入剧本生成和卡片整理阶段。"
+            )
         time.sleep(interval)
 
 
@@ -306,7 +399,10 @@ def pull_scripts_to_dir(
         rels = collect_download_rels(artifacts_response)
 
     if not rels:
-        console.print("[yellow]没有在产物结构中找到可下载的剧本文件路径。[/yellow]")
+        console.print(
+            "[yellow]没有在产物结构中找到可下载的剧本文件路径；"
+            "任务可能尚未进入或完成剧本生成阶段。[/yellow]"
+        )
         return []
 
     written: List[Path] = []
@@ -331,6 +427,7 @@ def pull_cards_to_dir(
 ) -> Dict[str, Any]:
     cards_dir = out_dir / "cards"
     raw_dir = cards_dir / "raw"
+    writer_cards_dir = cards_dir / WRITER_CARDS_DIRNAME
     raw: Dict[str, Any] = {}
     raw_files: List[str] = []
     missing: List[str] = []
@@ -348,9 +445,38 @@ def pull_cards_to_dir(
             missing.append(name)
 
     cards = normalize_cards(job_id, raw, raw_files)
+    if cards_are_empty(cards):
+        cards.setdefault("source", {}).setdefault("warnings", []).append(EMPTY_CARDS_WARNING)
     write_json_artifact(cards_dir / "cards.json", cards)
     write_text_artifact(cards_dir / "cards.md", render_cards_markdown(cards, missing))
+    for filename, text in render_writer_cards(job_id, cards, raw, raw_files, missing).items():
+        write_text_artifact(writer_cards_dir / filename, text)
     return cards
+
+
+def card_counts(cards: Dict[str, Any]) -> Dict[str, int]:
+    return {
+        "characters": len(cards.get("characters") or []),
+        "scenes": len(cards.get("scenes") or []),
+        "props": len(cards.get("props") or []),
+        "plot": len(cards.get("plot") or []),
+    }
+
+
+def cards_are_empty(cards: Dict[str, Any]) -> bool:
+    counts = card_counts(cards)
+    return counts["characters"] == 0 and counts["scenes"] == 0 and counts["props"] == 0 and counts["plot"] == 0
+
+
+def warn_if_empty_cards(cards: Dict[str, Any], job_id: str) -> None:
+    if not cards_are_empty(cards):
+        return
+    console.print(
+        "[yellow]"
+        f"{EMPTY_CARDS_WARNING} job_id={job_id}。请先查看 `drama job status {job_id} --watch` "
+        f"和 `drama job artifacts {job_id}`，不要把空卡片当作已整理完成。"
+        "[/yellow]"
+    )
 
 
 @config_app.command("check")
@@ -388,9 +514,16 @@ def novel_upload(
         help="小说 txt 文件路径。",
         metavar="TXT文件",
     ),
+    normalize_chapters: bool = typer.Option(
+        True,
+        "--normalize-chapters/--no-normalize-chapters",
+        help="上传前将 `【第X章 标题】` 标准化为 `第X章 标题`，便于远端拆章。",
+        show_default=False,
+    ),
 ) -> None:
     """以 JSON base64 方式上传小说，返回 novel_id。"""
-    raw = txt_file.read_bytes()
+    raw, stats = prepare_upload_bytes(txt_file, normalize_chapters)
+    report_upload_preflight(stats)
     payload = {
         "file_name": txt_file.name,
         "file_data": base64.b64encode(raw).decode("utf-8"),
@@ -507,15 +640,17 @@ def cards_pull(
     job_id: str = typer.Argument(..., help="任务 ID。", metavar="任务ID"),
     out: Optional[Path] = typer.Option(None, "--out", help="输出目录；默认 drama/<job_id>。", metavar="目录"),
 ) -> None:
-    """拉取并整理人物卡、场景卡与剧情卡。"""
+    """拉取并整理人物卡、场景卡、道具卡与剧情卡。"""
     out_dir = out or Path("drama") / job_id
     cards = pull_cards_to_dir(build_client(), job_id, out_dir)
     cards_dir = out_dir / "cards"
+    warn_if_empty_cards(cards, job_id)
     console.print(f"[green]完成：[/green] 卡片目录 {cards_dir}")
     console.print(
-        "人物卡 {characters} 张，场景卡 {scenes} 张，剧情卡 {plot} 张。".format(
+        "人物卡 {characters} 张，场景卡 {scenes} 张，道具卡 {props} 张，剧情卡 {plot} 张。".format(
             characters=len(cards.get("characters") or []),
             scenes=len(cards.get("scenes") or []),
+            props=len(cards.get("props") or []),
             plot=len(cards.get("plot") or []),
         )
     )
@@ -627,6 +762,12 @@ def run_pipeline(
     interval: int = typer.Option(5, "--interval", min=1, help="轮询间隔秒数。", metavar="秒"),
     timeout: Optional[int] = typer.Option(None, "--timeout", min=1, help="最长等待秒数。", metavar="秒"),
     out: Optional[Path] = typer.Option(None, "--out", help="输出目录；默认 drama/<小说文件名>。", metavar="目录"),
+    normalize_chapters: bool = typer.Option(
+        True,
+        "--normalize-chapters/--no-normalize-chapters",
+        help="上传前将 `【第X章 标题】` 标准化为 `第X章 标题`，便于远端拆章。",
+        show_default=False,
+    ),
 ) -> None:
     """串联上传、启动改编、等待完成与下载剧本产物。"""
     if end_ep < start_ep:
@@ -637,7 +778,8 @@ def run_pipeline(
     output_dir = out or script_output_dir_for_novel(txt_file)
 
     console.print("[bold]步骤 1/4：上传小说[/bold]")
-    raw = txt_file.read_bytes()
+    raw, stats = prepare_upload_bytes(txt_file, normalize_chapters)
+    report_upload_preflight(stats)
     upload_response = call_proxy(
         client,
         "upload",
@@ -672,6 +814,19 @@ def run_pipeline(
     if not is_success_status(final_status):
         fail(f"任务未成功结束，当前状态：{status_value(final_status) or final_status}")
 
-    console.print("[bold]步骤 4/4：下载剧本产物[/bold]")
+    console.print("[bold]步骤 4/4：下载剧本和资料卡[/bold]")
     written = pull_scripts_to_dir(client, job_id, output_dir, title)
-    console.print(f"[green]完成：[/green] 输出目录 {output_dir}，下载 {len(written)} 个文件。")
+    if not written:
+        fail(
+            f"任务状态显示成功，但没有下载到剧本文件；job_id={job_id}。"
+            "请查看 `drama job artifacts <job_id>` 是否存在 episode_scripts/episodes，"
+            "确认远端是否真正完成剧本生成阶段。"
+        )
+    cards = pull_cards_to_dir(client, job_id, output_dir)
+    warn_if_empty_cards(cards, job_id)
+    console.print(
+        f"[green]完成：[/green] 输出目录 {output_dir}，下载剧本 {len(written)} 个文件，"
+        f"保存人物卡 {len(cards.get('characters') or [])} 张、场景卡 {len(cards.get('scenes') or [])} 张、"
+        f"道具卡 {len(cards.get('props') or [])} 张、剧情卡 {len(cards.get('plot') or [])} 条。"
+    )
+    console.print(f"[green]已保存剧本资料卡：[/green] {output_dir / 'cards' / WRITER_CARDS_DIRNAME}")
